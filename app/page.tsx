@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import MemoryManager from "@/app/components/MemoryManager";
 
 type Message = {
   id: string;
@@ -22,6 +23,24 @@ type ChatSession = {
   updatedAt: number;
   messages: Message[];
 };
+
+type SpeechAlternative = { transcript: string };
+type SpeechResult = ArrayLike<SpeechAlternative>;
+type SpeechResultEvent = { results: ArrayLike<SpeechResult> };
+type SpeechErrorEvent = { error: string };
+
+type BrowserSpeechRecognition = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechResultEvent) => void) | null;
+  onerror: ((event: SpeechErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  abort: () => void;
+};
+
+type SpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
 
 const STORAGE_KEY = "sigon-ai-chats";
 
@@ -113,6 +132,42 @@ function Icon({
         <path d="M22 2 11 13" />
       </>
     ),
+    mic: (
+      <>
+        <rect x="9" y="2" width="6" height="12" rx="3" />
+        <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" />
+      </>
+    ),
+    speaker: (
+      <>
+        <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+        <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
+      </>
+    ),
+    speakerOff: (
+      <>
+        <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+        <path d="m16 9 5 6m0-6-5 6" />
+      </>
+    ),
+    copy: (
+      <>
+        <rect x="8" y="8" width="12" height="12" rx="2" />
+        <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" />
+      </>
+    ),
+    check: <path d="m5 12 4 4L19 6" />,
+    edit: (
+      <>
+        <path d="m16 4 4 4" />
+        <path d="M4 20h4l11-11a2.83 2.83 0 0 0-4-4L4 16v4Z" />
+      </>
+    ),
+    trash: (
+      <>
+        <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6" />
+      </>
+    ),
     bot: (
       <>
         <rect x="4" y="7" width="16" height="13" rx="4" />
@@ -177,11 +232,21 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [memoryManagerOpen, setMemoryManagerOpen] = useState(false);
   const [storageReady, setStorageReady] = useState(false);
+  const [editingChatId, setEditingChatId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [spokenResponsesEnabled, setSpokenResponsesEnabled] = useState(false);
+  const [voiceLanguage, setVoiceLanguage] = useState("en-KE");
+  const [voiceStatus, setVoiceStatus] = useState("");
+  const [isListening, setIsListening] = useState(false);
   const [error, setError] = useState("");
   const [storageError, setStorageError] = useState("");
   const endOfMessagesRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const spokenResponsesRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -209,6 +274,18 @@ export default function Home() {
     }
   }, [chats, storageReady]);
 
+  useEffect(() => {
+    spokenResponsesRef.current = spokenResponsesEnabled;
+  }, [spokenResponsesEnabled]);
+
+  useEffect(
+    () => () => {
+      recognitionRef.current?.abort();
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    },
+    [],
+  );
+
   const activeChat = chats.find((chat) => chat.id === activeChatId) ?? null;
 
   useEffect(() => {
@@ -219,6 +296,7 @@ export default function Home() {
     setActiveChatId(null);
     setInput("");
     setError("");
+    setEditingChatId(null);
     setMobileNavOpen(false);
     textareaRef.current?.focus();
   }, []);
@@ -263,10 +341,9 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: updatedChat.messages.map(({ role, content: text }) => ({
-            role,
-            content: text,
-          })),
+          messages: updatedChat.messages
+            .slice(-20)
+            .map(({ role, content: text }) => ({ role, content: text })),
         }),
       });
       const data: unknown = await response.json();
@@ -305,6 +382,19 @@ export default function Home() {
           )
           .sort((a, b) => b.updatedAt - a.updatedAt),
       );
+      if ("memoryWarning" in data && typeof data.memoryWarning === "string") {
+        setError(data.memoryWarning);
+      }
+      if (spokenResponsesRef.current) {
+        if ("speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(data.message);
+          utterance.lang = voiceLanguage;
+          window.speechSynthesis.speak(utterance);
+        } else {
+          setVoiceStatus("Spoken responses are not supported by this browser.");
+        }
+      }
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -314,6 +404,128 @@ export default function Home() {
     } finally {
       setIsLoading(false);
     }
+  }
+
+  function beginRenameChat(chat: ChatSession) {
+    setEditingChatId(chat.id);
+    setRenameValue(chat.title);
+    setError("");
+  }
+
+  function saveChatRename(event: FormEvent<HTMLFormElement>, chatId: string) {
+    event.preventDefault();
+    const title = renameValue.trim();
+    if (!title) {
+      setError("A conversation name cannot be empty.");
+      return;
+    }
+
+    setChats((current) =>
+      current
+        .map((chat) =>
+          chat.id === chatId
+            ? { ...chat, title: title.slice(0, 80), updatedAt: Date.now() }
+            : chat,
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt),
+    );
+    setEditingChatId(null);
+    setError("");
+  }
+
+  function deleteChat(chat: ChatSession) {
+    if (!window.confirm(`Delete "${chat.title}" and its messages from this browser?`)) {
+      return;
+    }
+
+    setChats((current) => current.filter((item) => item.id !== chat.id));
+    if (activeChatId === chat.id) {
+      setActiveChatId(null);
+      setInput("");
+      setError("");
+    }
+    if (editingChatId === chat.id) setEditingChatId(null);
+  }
+
+  async function copyResponse(message: Message) {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopiedMessageId(message.id);
+      window.setTimeout(() => setCopiedMessageId(null), 1600);
+    } catch {
+      setError("Could not copy this response. Check clipboard permissions and try again.");
+    }
+  }
+
+  function startVoiceInput() {
+    const speechWindow = window as Window & {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
+    const Recognition =
+      speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+
+    if (!Recognition) {
+      setVoiceStatus("Voice input is not supported in this browser. You can still type your message.");
+      return;
+    }
+
+    const recognition = new Recognition();
+    recognition.lang = voiceLanguage;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim();
+      if (transcript) {
+        setInput((current) => `${current.trim()} ${transcript}`.trim());
+        setVoiceStatus("Voice input added to your message. Review it before sending.");
+      }
+    };
+    recognition.onerror = (event) => {
+      const message =
+        event.error === "not-allowed" || event.error === "service-not-allowed"
+          ? "Microphone access was denied. Allow microphone access in your browser settings and try again."
+          : event.error === "audio-capture"
+            ? "No microphone was found. Connect a microphone and try again."
+            : event.error === "no-speech"
+              ? "No speech was detected. Try again when you are ready."
+              : "Voice input could not start. Check your microphone and browser permissions.";
+      setVoiceStatus(message);
+      setIsListening(false);
+    };
+    recognition.onend = () => {
+      setIsListening(false);
+      if (recognitionRef.current === recognition) recognitionRef.current = null;
+    };
+    recognitionRef.current = recognition;
+    setVoiceStatus("Listening. Speak now.");
+    setIsListening(true);
+
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsListening(false);
+      setVoiceStatus("The microphone could not start. Check browser permissions and try again.");
+    }
+  }
+
+  function stopVoiceInput() {
+    recognitionRef.current?.abort();
+    recognitionRef.current = null;
+    setIsListening(false);
+    setVoiceStatus("Voice input stopped.");
+  }
+
+  function toggleSpokenResponses() {
+    if (!spokenResponsesEnabled && !("speechSynthesis" in window)) {
+      setVoiceStatus("Spoken responses are not supported by this browser.");
+      return;
+    }
+    const enabled = !spokenResponsesEnabled;
+    setSpokenResponsesEnabled(enabled);
+    if (!enabled) window.speechSynthesis.cancel();
+    setVoiceStatus(enabled ? "Spoken responses enabled." : "Spoken responses disabled.");
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -370,15 +582,67 @@ export default function Home() {
             <p className="empty-history">Your conversations will appear here.</p>
           ) : (
             chats.map((chat) => (
-              <button
+              <div
                 key={chat.id}
-                className={`chat-history-item${activeChatId === chat.id ? " selected" : ""}`}
-                onClick={() => selectChat(chat.id)}
-                title={chat.title}
+                className={`chat-history-row${activeChatId === chat.id ? " selected" : ""}`}
               >
-                <span className="history-title">{chat.title}</span>
-                <span className="history-date">{formatChatDate(chat.updatedAt)}</span>
-              </button>
+                {editingChatId === chat.id ? (
+                  <form
+                    className="chat-rename-form"
+                    onSubmit={(event) => saveChatRename(event, chat.id)}
+                  >
+                    <input
+                      aria-label="Conversation name"
+                      autoFocus
+                      maxLength={80}
+                      value={renameValue}
+                      onChange={(event) => setRenameValue(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") setEditingChatId(null);
+                      }}
+                    />
+                    <button type="submit" aria-label="Save conversation name">
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Cancel renaming"
+                      onClick={() => setEditingChatId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      className="chat-history-item"
+                      onClick={() => selectChat(chat.id)}
+                      title={chat.title}
+                    >
+                      <span className="history-title">{chat.title}</span>
+                      <span className="history-date">{formatChatDate(chat.updatedAt)}</span>
+                    </button>
+                    <div className="chat-item-actions">
+                      <button
+                        className="chat-item-action"
+                        aria-label={`Rename ${chat.title}`}
+                        title="Rename conversation"
+                        onClick={() => beginRenameChat(chat)}
+                      >
+                        <Icon name="edit" size={14} />
+                      </button>
+                      <button
+                        className="chat-item-action delete"
+                        aria-label={`Delete ${chat.title}`}
+                        title="Delete conversation"
+                        onClick={() => deleteChat(chat)}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
             ))
           )}
         </nav>
@@ -395,6 +659,14 @@ export default function Home() {
             </div>
             <span className="profile-sparkle"><Icon name="sparkles" size={15} /></span>
           </div>
+          <button
+            type="button"
+            className="memory-open-button"
+            onClick={() => setMemoryManagerOpen(true)}
+          >
+            <Icon name="bot" size={15} />
+            <span>Manage persistent memory</span>
+          </button>
         </div>
       </aside>
 
@@ -437,6 +709,21 @@ export default function Home() {
                       {message.role === "assistant" ? "SIGON AI" : "You"}
                     </div>
                     <p>{message.content}</p>
+                    {message.role === "assistant" && (
+                      <div className="message-toolbar">
+                        <button
+                          className="message-action"
+                          aria-label={copiedMessageId === message.id ? "Response copied" : "Copy response"}
+                          onClick={() => copyResponse(message)}
+                        >
+                          <Icon
+                            name={copiedMessageId === message.id ? "check" : "copy"}
+                            size={14}
+                          />
+                          {copiedMessageId === message.id ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    )}
                   </div>
                   {message.role === "user" && <div className="user-avatar">Y</div>}
                 </article>
@@ -508,6 +795,51 @@ export default function Home() {
               maxLength={12000}
               disabled={isLoading}
             />
+            <div className="composer-tools">
+              <div className="voice-controls">
+                <button
+                  className={`voice-button${isListening ? " active" : ""}`}
+                  type="button"
+                  aria-label={isListening ? "Stop voice input" : "Start voice input"}
+                  aria-pressed={isListening}
+                  disabled={isLoading}
+                  onClick={isListening ? stopVoiceInput : startVoiceInput}
+                >
+                  <Icon name="mic" size={15} />
+                  <span>{isListening ? "Stop listening" : "Voice input"}</span>
+                </button>
+                <label className="voice-language">
+                  <span className="visually-hidden">Voice language</span>
+                  <select
+                    value={voiceLanguage}
+                    onChange={(event) => setVoiceLanguage(event.target.value)}
+                    aria-label="Voice language"
+                  >
+                    <option value="en-KE">English</option>
+                    <option value="sw-KE">Kiswahili</option>
+                  </select>
+                </label>
+                <button
+                  className={`voice-button${spokenResponsesEnabled ? " active" : ""}`}
+                  type="button"
+                  aria-label={
+                    spokenResponsesEnabled
+                      ? "Disable spoken responses"
+                      : "Enable spoken responses"
+                  }
+                  aria-pressed={spokenResponsesEnabled}
+                  onClick={toggleSpokenResponses}
+                >
+                  <Icon name={spokenResponsesEnabled ? "speaker" : "speakerOff"} size={15} />
+                  <span>{spokenResponsesEnabled ? "Voice on" : "Voice off"}</span>
+                </button>
+              </div>
+              {voiceStatus && (
+                <p className="voice-status" role="status" aria-live="polite">
+                  {voiceStatus}
+                </p>
+              )}
+            </div>
             <div className="composer-footer">
               <span className="composer-hint">Curiosity looks good on you.</span>
               <div className="composer-actions">
@@ -526,6 +858,10 @@ export default function Home() {
           <p className="disclaimer">SIGON AI can make mistakes. Consider checking important information.</p>
         </div>
       </section>
+      <MemoryManager
+        open={memoryManagerOpen}
+        onClose={() => setMemoryManagerOpen(false)}
+      />
     </main>
   );
 }
