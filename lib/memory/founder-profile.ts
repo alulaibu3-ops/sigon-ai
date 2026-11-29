@@ -7,7 +7,7 @@ export const founderProfile = {
     homeArea: "Mumias, Kakamega County",
     currentLocation: "Eldoret, Uasin Gishu County, Kenya",
     professionalAvailability: "Remote and international opportunities",
-    roles: ["Founder and creator of SIGON AI"],
+    roles: ["Founder and creator of SIGON AI", "Founder of SIGON Online Services"],
     brand: "SIGON Online Services",
   },
   education: {
@@ -58,7 +58,8 @@ export const founderProfile = {
       "HTML and CSS",
       "GitHub and GitHub Pages",
       "Render",
-      "Supabase authentication and database",
+      "Next.js",
+      "TypeScript",
       "Groq AI",
       "SQLite legacy database",
     ],

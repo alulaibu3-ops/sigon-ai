@@ -1222,6 +1222,21 @@ kbd {
   font-size: 12px;
 }
 
+.memory-panel select {
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid rgba(153, 174, 217, .17);
+  border-radius: 8px;
+  background: #111827;
+  color: #e5eaf2;
+  font: inherit;
+  font-size: 12px;
+}
+
+.memory-search {
+  margin-bottom: 2px;
+}
+
 .memory-panel textarea {
   min-height: 82px;
   resize: vertical;

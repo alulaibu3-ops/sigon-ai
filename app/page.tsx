@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import MemoryManager from "@/app/components/MemoryManager";
+import { getLocalMemoryContext, upsertMemory } from "@/lib/memory/local";
 
 type Message = {
   id: string;
@@ -337,6 +338,7 @@ export default function Home() {
     setIsLoading(true);
 
     try {
+      const localMemory = await getLocalMemoryContext(content);
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -344,6 +346,14 @@ export default function Home() {
           messages: updatedChat.messages
             .slice(-20)
             .map(({ role, content: text }) => ({ role, content: text })),
+          personalContext: localMemory.context,
+          localMemories: {
+            memories: localMemory.memories.map(({ category, title, content }) => ({
+              category,
+              title,
+              content,
+            })),
+          },
         }),
       });
       const data: unknown = await response.json();
@@ -382,8 +392,25 @@ export default function Home() {
           )
           .sort((a, b) => b.updatedAt - a.updatedAt),
       );
-      if ("memoryWarning" in data && typeof data.memoryWarning === "string") {
-        setError(data.memoryWarning);
+      if ("suggestedMemories" in data && Array.isArray(data.suggestedMemories)) {
+        for (const suggested of data.suggestedMemories) {
+          if (
+            suggested &&
+            typeof suggested === "object" &&
+            "category" in suggested &&
+            "title" in suggested &&
+            "content" in suggested &&
+            typeof suggested.category === "string" &&
+            typeof suggested.title === "string" &&
+            typeof suggested.content === "string"
+          ) {
+            await upsertMemory({
+              category: suggested.category,
+              title: suggested.title,
+              content: suggested.content,
+            });
+          }
+        }
       }
       if (spokenResponsesRef.current) {
         if ("speechSynthesis" in window) {
