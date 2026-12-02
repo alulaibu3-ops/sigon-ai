@@ -188,22 +188,6 @@ export async function importLocalMemory(data: MemoryImport) {
   }
 }
 
-function relevantProfileText(profile: Record<string, unknown>, query: string) {
-  const lower = query.toLowerCase();
-  const wantsProfile = /\b(who am i|about me|my profile|what do you know about me)\b/.test(lower);
-  const wantsRelationship = /\b(mayah|raziah|girlfriend|relationship)\b/.test(lower);
-  const include: string[] = [];
-  if (wantsProfile || /\b(cv|resume|education|qualification|graduate|university|school)\b/.test(lower)) include.push("identity", "education");
-  if (wantsProfile || /\b(job|career|employment|remote|salary|work|skills|excel|cv|resume)\b/.test(lower)) include.push("professional", "careerAndFinancialContext");
-  if (wantsProfile || /\b(sigon ai|project|website|development|code|github|render|groq)\b/.test(lower)) include.push("sigonAi", "interestsAndAmbitions");
-  if (wantsRelationship) include.push("personalRelationship");
-  if (wantsProfile) include.push("interestsAndAmbitions", "careerAndFinancialContext");
-  return [...new Set(include)]
-    .map((key) => profile[key] ? `${key}: ${JSON.stringify(profile[key])}` : "")
-    .filter(Boolean)
-    .join("\n");
-}
-
 export async function getLocalMemoryContext(query: string) {
   const [profile, memories] = await Promise.all([getFounderProfile(), getMemories()]);
   const terms = normalize(query).split(" ").filter((term) => term.length > 2);
@@ -217,12 +201,11 @@ export async function getLocalMemoryContext(query: string) {
     .sort((a, b) => b.score - a.score)
     .slice(0, 5)
     .map(({ memory }) => `- [${memory.category}] ${memory.title}: ${memory.content}`);
-  const profileText = relevantProfileText(profile, query);
   return {
     profile,
     memories,
     context: [
-      profileText ? `Relevant founder profile facts:\n${profileText}` : "",
+      `Saved About Me profile:\n${JSON.stringify(profile)}`,
       matches.length ? `Relevant saved memories:\n${matches.join("\n")}` : "",
     ].filter(Boolean).join("\n"),
   };
