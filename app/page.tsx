@@ -16,6 +16,13 @@ type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
+  sources?: WebSource[];
+};
+
+type WebSource = {
+  title: string;
+  url: string;
+  publishedDate: string | null;
 };
 
 type ChatSession = {
@@ -212,6 +219,29 @@ function isChatSession(value: unknown): value is ChatSession {
   );
 }
 
+function isWebSource(value: unknown): value is WebSource {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("title" in value) ||
+    typeof value.title !== "string" ||
+    !("url" in value) ||
+    typeof value.url !== "string" ||
+    !("publishedDate" in value) ||
+    (value.publishedDate !== null && typeof value.publishedDate !== "string")
+  ) return false;
+  try {
+    const url = new URL(value.url);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function readWebSources(value: unknown): WebSource[] {
+  return Array.isArray(value) ? value.filter(isWebSource).slice(0, 5) : [];
+}
+
 function createId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 }
@@ -378,6 +408,7 @@ export default function Home() {
         id: createId(),
         role: "assistant",
         content: data.message,
+        sources: "sources" in data ? readWebSources(data.sources) : [],
       };
       setChats((current) =>
         current
@@ -736,6 +767,21 @@ export default function Home() {
                       {message.role === "assistant" ? "SIGON AI" : "You"}
                     </div>
                     <p>{message.content}</p>
+                    {message.role === "assistant" && readWebSources(message.sources).length > 0 && (
+                      <div className="message-sources">
+                        <h3>Sources</h3>
+                        <ol>
+                          {readWebSources(message.sources).map((source, index) => (
+                            <li key={`${source.url}-${index}`}>
+                              <a href={source.url} target="_blank" rel="noopener noreferrer">
+                                [{index + 1}] {source.title}
+                              </a>
+                              {source.publishedDate && <span> · {source.publishedDate}</span>}
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
                     {message.role === "assistant" && (
                       <div className="message-toolbar">
                         <button
