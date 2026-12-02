@@ -1,7 +1,5 @@
 "use client";
 
-import { founderProfile } from "@/lib/memory/founder-profile";
-
 export type SavedMemory = {
   id: string;
   category: string;
@@ -14,7 +12,6 @@ export type SavedMemory = {
 };
 
 export type MemoryImport = {
-  profile?: Record<string, unknown>;
   memories?: SavedMemory[];
 };
 
@@ -43,9 +40,6 @@ function openDatabase(): Promise<IDBDatabase> {
         store.createIndex("categoryTitle", ["category", "title"], { unique: false });
         store.createIndex("updated_at", "updated_at");
       }
-      if (!db.objectStoreNames.contains("profile")) {
-        db.createObjectStore("profile", { keyPath: "key" });
-      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open local memory."));
@@ -53,51 +47,21 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 async function getStore<T>(
-  storeName: "memories" | "profile",
   mode: IDBTransactionMode,
   operation: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(storeName, mode);
-    const request = operation(transaction.objectStore(storeName));
+    const transaction = db.transaction("memories", mode);
+    const request = operation(transaction.objectStore("memories"));
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Local memory operation failed."));
     transaction.oncomplete = () => db.close();
   });
 }
 
-export async function initializeLocalMemory() {
-  const db = await openDatabase();
-  const transaction = db.transaction("profile", "readwrite");
-  const store = transaction.objectStore("profile");
-  const existing = store.get("founder");
-  await new Promise<void>((resolve, reject) => {
-    existing.onsuccess = () => {
-      if (!existing.result) store.put({ key: "founder", value: founderProfile });
-    };
-    existing.onerror = () => reject(existing.error);
-    transaction.oncomplete = () => resolve();
-  });
-  db.close();
-}
-
-export async function getFounderProfile() {
-  await initializeLocalMemory();
-  const result = await getStore<{ key: string; value: Record<string, unknown> }>(
-    "profile",
-    "readonly",
-    (store) => store.get("founder"),
-  );
-  return result?.value ?? (founderProfile as unknown as Record<string, unknown>);
-}
-
-export async function saveFounderProfile(profile: Record<string, unknown>) {
-  await getStore("profile", "readwrite", (store) => store.put({ key: "founder", value: profile }));
-}
-
 export async function getMemories() {
-  const memories = await getStore<SavedMemory[]>("memories", "readonly", (store) => store.getAll());
+  const memories = await getStore<SavedMemory[]>("readonly", (store) => store.getAll());
   return memories.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
 }
 
@@ -125,7 +89,7 @@ export async function upsertMemory(input: {
     importance: input.importance ?? existing?.importance ?? "normal",
     tags: input.tags ?? existing?.tags ?? [],
   };
-  await getStore("memories", "readwrite", (store) => store.put(memory));
+  await getStore("readwrite", (store) => store.put(memory));
   return memory;
 }
 
@@ -138,12 +102,12 @@ export async function updateMemory(id: string, input: Omit<SavedMemory, "id" | "
     ...input,
     updated_at: new Date().toISOString(),
   };
-  await getStore("memories", "readwrite", (store) => store.put(memory));
+  await getStore("readwrite", (store) => store.put(memory));
   return memory;
 }
 
 export async function deleteMemory(id: string) {
-  await getStore("memories", "readwrite", (store) => store.delete(id));
+  await getStore("readwrite", (store) => store.delete(id));
 }
 
 export async function clearMemories() {
@@ -161,14 +125,12 @@ export async function exportLocalMemory() {
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
-    profile: await getFounderProfile(),
     memories: await getMemories(),
   };
 }
 
 export async function importLocalMemory(data: MemoryImport) {
   if (!data || typeof data !== "object") throw new Error("The import must contain a JSON object.");
-  if (data.profile) await saveFounderProfile(data.profile);
   if (data.memories) {
     if (!Array.isArray(data.memories)) throw new Error("The imported memories must be an array.");
     for (const memory of data.memories) {
@@ -189,7 +151,7 @@ export async function importLocalMemory(data: MemoryImport) {
 }
 
 export async function getLocalMemoryContext(query: string) {
-  const [profile, memories] = await Promise.all([getFounderProfile(), getMemories()]);
+  const memories = await getMemories();
   const terms = normalize(query).split(" ").filter((term) => term.length > 2);
   const matches = memories
     .map((memory) => {
@@ -202,12 +164,8 @@ export async function getLocalMemoryContext(query: string) {
     .slice(0, 5)
     .map(({ memory }) => `- [${memory.category}] ${memory.title}: ${memory.content}`);
   return {
-    profile,
     memories,
-    context: [
-      `Saved About Me profile:\n${JSON.stringify(profile)}`,
-      matches.length ? `Relevant saved memories:\n${matches.join("\n")}` : "",
-    ].filter(Boolean).join("\n"),
+    context: matches.length ? `Relevant saved memories:\n${matches.join("\n")}` : "",
   };
 }
 

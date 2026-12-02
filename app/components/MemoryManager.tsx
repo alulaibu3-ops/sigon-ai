@@ -5,13 +5,11 @@ import {
   clearMemories,
   deleteMemory,
   exportLocalMemory,
-  getFounderProfile,
   getMemories,
   importLocalMemory,
-  initializeLocalMemory,
-  saveFounderProfile,
   updateMemory,
   upsertMemory,
+  type MemoryImport,
   type SavedMemory,
 } from "@/lib/memory/local";
 
@@ -25,9 +23,6 @@ type MemoryDraft = {
 
 export default function MemoryManager({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [memories, setMemories] = useState<SavedMemory[]>([]);
-  const [profile, setProfile] = useState<Record<string, unknown> | null>(null);
-  const [profileDraft, setProfileDraft] = useState("");
-  const [editingProfile, setEditingProfile] = useState(false);
   const [draft, setDraft] = useState<MemoryDraft>({
     category: "", title: "", content: "", importance: "normal", tags: "",
   });
@@ -44,11 +39,9 @@ export default function MemoryManager({ open, onClose }: { open: boolean; onClos
     let active = true;
     setIsLoading(true);
     setError("");
-    void Promise.all([initializeLocalMemory(), getFounderProfile(), getMemories()])
-      .then(([, nextProfile, nextMemories]) => {
+    void getMemories()
+      .then((nextMemories) => {
         if (!active) return;
-        setProfile(nextProfile);
-        setProfileDraft(JSON.stringify(nextProfile, null, 2));
         setMemories(nextMemories);
       })
       .catch((caught) => {
@@ -99,26 +92,10 @@ export default function MemoryManager({ open, onClose }: { open: boolean; onClos
   }
 
   async function clearAll() {
-    if (!window.confirm("Clear all saved memories? The founder profile will be kept.")) return;
+    if (!window.confirm("Clear all saved memories?")) return;
     await clearMemories();
     setMemories([]);
     setNotice("All saved memories cleared.");
-  }
-
-  async function saveProfile(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    try {
-      const nextProfile: unknown = JSON.parse(profileDraft);
-      if (!nextProfile || typeof nextProfile !== "object" || Array.isArray(nextProfile)) {
-        throw new Error("Profile must be a JSON object.");
-      }
-      await saveFounderProfile(nextProfile as Record<string, unknown>);
-      setProfile(nextProfile as Record<string, unknown>);
-      setEditingProfile(false);
-      setNotice("Founder profile updated locally.");
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not update the profile.");
-    }
   }
 
   async function exportMemories() {
@@ -137,11 +114,13 @@ export default function MemoryManager({ open, onClose }: { open: boolean; onClos
     try {
       if (file.size > 500_000) throw new Error("The import file is too large.");
       const data: unknown = JSON.parse(await file.text());
-      await importLocalMemory(data as { profile?: Record<string, unknown>; memories?: SavedMemory[] });
+      await importLocalMemory(data as MemoryImport);
       setMemories(await getMemories());
-      setProfile(await getFounderProfile());
-      setProfileDraft(JSON.stringify(await getFounderProfile(), null, 2));
-      setNotice("Memory backup imported.");
+      const includesFounderProfile =
+        typeof data === "object" && data !== null && "profile" in data;
+      setNotice(includesFounderProfile
+        ? "Saved memories imported. Migrate the founder profile using the secure migration script."
+        : "Memory backup imported.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not import memory.");
     }
@@ -175,26 +154,6 @@ export default function MemoryManager({ open, onClose }: { open: boolean; onClos
           <p className="memory-state">Loading local memory…</p>
         ) : (
           <div className="memory-content">
-            {profile && (
-              <section className="founder-profile-section">
-                <div className="memory-section-heading">
-                  <div><h3>Founder profile</h3><p>Used only when relevant to a chat.</p></div>
-                  {!editingProfile && (
-                    <button type="button" className="memory-text-button" onClick={() => setEditingProfile(true)}>Edit profile</button>
-                  )}
-                </div>
-                {editingProfile ? (
-                  <form onSubmit={saveProfile}>
-                    <textarea className="profile-json-editor" aria-label="Founder profile JSON" value={profileDraft} onChange={(event) => setProfileDraft(event.target.value)} spellCheck={false} />
-                    <div className="memory-form-actions">
-                      <button className="memory-primary-button" disabled={isSaving}>Save profile</button>
-                      <button type="button" className="memory-text-button" onClick={() => setEditingProfile(false)}>Cancel</button>
-                    </div>
-                  </form>
-                ) : <pre className="profile-summary">{JSON.stringify(profile, null, 2)}</pre>}
-              </section>
-            )}
-
             <section className="saved-memory-section">
               <div className="memory-section-heading">
                 <div><h3>Saved memories</h3><p>Add, edit, search, import, export, or delete facts.</p></div>

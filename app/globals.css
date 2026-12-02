@@ -1296,7 +1296,6 @@ kbd {
   font-weight: 500;
 }
 
-.founder-profile-section,
 .saved-memory-section {
   display: grid;
   gap: 13px;
@@ -1311,28 +1310,6 @@ kbd {
   color: #dce4f1;
   font-family: "Manrope", sans-serif;
   font-size: 14px;
-}
-
-.profile-summary,
-.profile-json-editor {
-  max-height: 230px;
-  margin: 0;
-  padding: 12px;
-  overflow: auto;
-  border: 1px solid rgba(153, 174, 217, .12);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, .025);
-  color: #9eabc0;
-  font-family: Consolas, monospace;
-  font-size: 10px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.profile-json-editor {
-  width: 100%;
-  resize: vertical;
 }
 
 .memory-form-grid {

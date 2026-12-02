@@ -1,3 +1,5 @@
+import "server-only";
+
 export const founderProfile = {
   identity: {
     fullName: "Ibrahim Alula Makokha",
