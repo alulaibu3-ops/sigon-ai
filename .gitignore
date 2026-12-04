@@ -17,6 +17,9 @@
 .env.*
 !.env.example
 
+# Private founder profile update used by the one-time Supabase merge
+/.founder-profile-update.json
+
 # Logs and temporary files
 *.log
 npm-debug.log*
