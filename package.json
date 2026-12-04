@@ -13,6 +13,6 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test:founder-profile": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/founder-profile.test.mjs"
+    "test:founder-profile": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/founder-profile.test.mjs"
   }
 }

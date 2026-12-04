@@ -69,22 +69,49 @@ async function migrate() {
 
   const localEnvironment = await readLocalEnvironment();
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || localEnvironment.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || localEnvironment.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
-    throw new Error("Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in the server environment or ignored .env.local.");
+  const serviceRoleKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    localEnvironment.SUPABASE_SERVICE_ROLE_KEY;
+  const secretKey =
+    process.env.SUPABASE_SECRET_KEY ||
+    localEnvironment.SUPABASE_SECRET_KEY;
+  const databaseKey = serviceRoleKey || secretKey;
+  if (!supabaseUrl || !databaseKey) {
+    throw new Error("Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY or SUPABASE_SECRET_KEY in the server environment or ignored .env.local.");
   }
 
   const endpoint = new URL("/rest/v1/founder_profile", supabaseUrl);
   const headers = {
-    apikey: serviceRoleKey,
-    Authorization: `Bearer ${serviceRoleKey}`,
+    apikey: databaseKey,
+    ...(!serviceRoleKey && databaseKey.startsWith("sb_secret_")
+      ? {}
+      : { Authorization: `Bearer ${databaseKey}` }),
     Accept: "application/json",
   };
   const existingUrl = new URL(endpoint);
   existingUrl.searchParams.set("id", "eq.founder");
   existingUrl.searchParams.set("select", "id,profile,updated_at");
   const existingResponse = await fetch(existingUrl, { headers, cache: "no-store" });
-  if (!existingResponse.ok) throw new Error(`Could not check the private profile table (HTTP ${existingResponse.status}).`);
+  if (!existingResponse.ok) {
+    let diagnostic = "";
+    try {
+      const errorBody = await existingResponse.json();
+      if (isRecord(errorBody)) {
+        diagnostic = [errorBody.code, errorBody.message]
+          .filter((part) => typeof part === "string")
+          .join(": ");
+      }
+    } catch {
+      diagnostic = "";
+    }
+    const tableMissing = existingResponse.status === 404 && diagnostic.includes("PGRST205");
+    if (tableMissing) {
+      throw new Error("The public.founder_profile table is missing. Apply the private-founder-profile schema migration before importing profile data.");
+    }
+    throw new Error(
+      `Could not check the private profile table (HTTP ${existingResponse.status}${diagnostic ? `; ${diagnostic}` : ""}).`,
+    );
+  }
   const existingRows = await existingResponse.json();
   if (!Array.isArray(existingRows)) throw new Error("Supabase returned an unexpected profile table response.");
   if (existingRows.length > 1) throw new Error("Supabase returned multiple founder profiles; refusing to update them.");

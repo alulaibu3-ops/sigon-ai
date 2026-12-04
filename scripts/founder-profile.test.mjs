@@ -4,6 +4,10 @@ import {
   getRelevantFounderProfileContext,
   isFounderKnowledgeQuestion,
 } from "../lib/supabase/founder-profile-query.ts";
+import {
+  FounderProfileStorageError,
+  getFounderProfileContext,
+} from "../lib/supabase/founder-profile-storage.ts";
 import { mergeProfile } from "./profile-merge.mjs";
 
 const profile = {
@@ -47,6 +51,28 @@ const profile = {
 function readContext(query, history = "") {
   const context = getRelevantFounderProfileContext(profile, query, history);
   return context ? JSON.parse(context) : null;
+}
+
+async function withMockedDatabase(fetchMock, callback) {
+  const originalFetch = globalThis.fetch;
+  const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const originalServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const originalSecretKey = process.env.SUPABASE_SECRET_KEY;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://database.example";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role";
+  delete process.env.SUPABASE_SECRET_KEY;
+  globalThis.fetch = fetchMock;
+  try {
+    await callback();
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = originalUrl;
+    if (originalServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = originalServiceKey;
+    if (originalSecretKey === undefined) delete process.env.SUPABASE_SECRET_KEY;
+    else process.env.SUPABASE_SECRET_KEY = originalSecretKey;
+  }
 }
 
 test("keeps ordinary questions separate from founder knowledge", () => {
@@ -157,4 +183,90 @@ test("deep-merges updates while retaining existing facts and additions", () => {
       projects: ["Existing project", "New project"],
     },
   );
+});
+
+test("retries a transient database failure and injects retrieved facts", async () => {
+  let requests = 0;
+  await withMockedDatabase(async () => {
+    requests += 1;
+    if (requests === 1) throw new Error("temporary network failure");
+    return new Response(JSON.stringify([{ profile }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }, async () => {
+    const context = await getFounderProfileContext("Who is Maya?", "");
+    assert.equal(requests, 2);
+    assert.deepEqual(JSON.parse(context), {
+      girlfriend: {
+        knownNames: ["Maya", "Mayah", "Raziah"],
+        relationship: "Girlfriend of Founder Example",
+      },
+    });
+  });
+});
+
+test("supports a server-only Supabase secret key without sending it as a bearer token", async () => {
+  let requestHeaders;
+  await withMockedDatabase(async (_url, init) => {
+    requestHeaders = new Headers(init.headers);
+    return new Response(JSON.stringify([{ profile }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }, async () => {
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_SECRET_KEY = "sb_secret_test-only";
+    await getFounderProfileContext("Who is Maya?", "");
+    assert.equal(requestHeaders.get("apikey"), "sb_secret_test-only");
+    assert.equal(requestHeaders.get("authorization"), null);
+  });
+});
+
+test("distinguishes a missing table, missing row, and permission failure", async () => {
+  const cases = [
+    { status: 404, code: "PGRST205", expected: "table_missing" },
+    { status: 200, body: [], expected: "profile_missing" },
+    { status: 403, code: "42501", expected: "permission" },
+  ];
+  for (const current of cases) {
+    await withMockedDatabase(async () => new Response(
+      JSON.stringify(current.body ?? { code: current.code, message: "safe database diagnostic" }),
+      { status: current.status, headers: { "Content-Type": "application/json" } },
+    ), async () => {
+      await assert.rejects(
+        getFounderProfileContext("Who is Maya?", ""),
+        (error) => error instanceof FounderProfileStorageError &&
+          error.code === current.expected &&
+          (current.code ? error.databaseCode === current.code : true),
+      );
+    });
+  }
+});
+
+test("reports incomplete records and retries transient HTTP errors", async () => {
+  await withMockedDatabase(async () => new Response(JSON.stringify([{ profile: {} }]), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  }), async () => {
+    await assert.rejects(
+      getFounderProfileContext("Who is Maya?", ""),
+      (error) => error instanceof FounderProfileStorageError && error.code === "profile_incomplete",
+    );
+  });
+
+  let requests = 0;
+  await withMockedDatabase(async () => {
+    requests += 1;
+    return new Response(JSON.stringify({ code: "50000", message: "temporary outage" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  }, async () => {
+    await assert.rejects(
+      getFounderProfileContext("Who is Maya?", ""),
+      (error) => error instanceof FounderProfileStorageError && error.code === "upstream",
+    );
+    assert.equal(requests, 3);
+  });
 });
