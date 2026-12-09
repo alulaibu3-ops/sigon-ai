@@ -539,6 +539,98 @@ textarea:focus-visible {
   color: #647189;
 }
 
+.pwa-install-control {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.pwa-install-button,
+.pwa-installed {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 11px;
+  border: 1px solid rgba(131, 160, 255, .33);
+  border-radius: 9px;
+  background: linear-gradient(135deg, rgba(67, 94, 171, .3), rgba(32, 45, 76, .52));
+  color: #e8edff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pwa-install-button {
+  cursor: pointer;
+  transition: border-color .18s ease, background .18s ease, transform .18s ease;
+}
+
+.pwa-install-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(149, 174, 255, .68);
+  background: linear-gradient(135deg, rgba(82, 113, 204, .42), rgba(38, 53, 89, .7));
+}
+
+.pwa-install-button:disabled {
+  cursor: wait;
+  opacity: .7;
+}
+
+.pwa-installed {
+  border-color: rgba(131, 190, 163, .25);
+  background: rgba(48, 101, 75, .16);
+  color: #b6dfc4;
+}
+
+.pwa-install-help {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(290px, calc(100vw - 30px));
+  padding: 14px 15px;
+  border: 1px solid rgba(158, 177, 211, .2);
+  border-radius: 12px;
+  background: #111826;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, .38);
+  color: #dce4f2;
+  white-space: normal;
+}
+
+.pwa-install-help-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.pwa-install-help-heading button {
+  display: grid;
+  width: 25px;
+  height: 25px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #a4afc1;
+  cursor: pointer;
+  font-size: 19px;
+}
+
+.pwa-install-help-heading button:hover {
+  background: rgba(255, 255, 255, .07);
+  color: #fff;
+}
+
+.pwa-install-help p {
+  margin: 8px 0 0;
+  color: #a4afc1;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
 .conversation-area {
   display: flex;
   min-height: 0;
@@ -1467,6 +1559,10 @@ kbd {
     min-width: 248px;
   }
 
+  .topbar-right > .model-indicator {
+    display: none;
+  }
+
   .topbar {
     padding: 0 22px;
   }
@@ -1549,6 +1645,20 @@ kbd {
   .topbar-right {
     gap: 6px;
     font-size: 9px;
+  }
+
+  .pwa-install-button,
+  .pwa-installed {
+    min-height: 31px;
+    gap: 5px;
+    padding: 0 8px;
+    font-size: 10px;
+  }
+
+  .pwa-install-button svg,
+  .pwa-installed svg {
+    width: 14px;
+    height: 14px;
   }
 
   .model-indicator {

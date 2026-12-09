@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import MemoryManager from "@/app/components/MemoryManager";
+import PwaInstallButton from "@/app/components/PwaInstallButton";
 import { getLocalMemoryContext, upsertMemory } from "@/lib/memory/local";
 
 type Message = {
@@ -1034,6 +1035,7 @@ export default function Home() {
             </div>
           </div>
           <div className="topbar-right">
+            <PwaInstallButton />
             <span className="model-indicator">Your AI workspace</span>
             <span className="topbar-divider" />
             <span className="topbar-model">SIGON AI <span>·</span> Groq</span>

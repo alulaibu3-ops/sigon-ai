@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#293d72"/>
+      <stop offset=".58" stop-color="#16233f"/>
+      <stop offset="1" stop-color="#101724"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop offset="0" stop-color="#6388ff" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#6388ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="letter" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#cbd7ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="#080b12"/>
+  <circle cx="256" cy="228" r="248" fill="url(#glow)"/>
+  <rect x="46" y="46" width="420" height="420" rx="112" fill="url(#tile)" stroke="#a9bfff" stroke-opacity=".48" stroke-width="3"/>
+  <path d="M343 153c-24-28-56-42-96-42-73 0-120 43-120 108 0 57 37 85 115 103 45 10 61 22 61 45 0 25-22 40-57 40-42 0-72-18-95-49l-52 45c31 43 81 67 147 67 82 0 133-44 133-111 0-59-36-91-114-110-47-11-63-22-63-43 0-20 18-34 47-34 29 0 53 12 73 35z" fill="url(#letter)"/>
+  <path d="m375 87 7 19 19 7-19 7-7 19-7-19-19-7 19-7z" fill="#9db5ff"/>
+</svg>
