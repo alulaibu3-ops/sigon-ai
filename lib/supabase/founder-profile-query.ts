@@ -34,6 +34,14 @@ function isRelationshipQuestion(query: string) {
     /\b(dem|msichana)\b.{0,40}\b(sig[oó]n|ibrahim)\b/i.test(query));
 }
 
+export function isPrivateFounderProfileQuestion(query: string, recentHistory: string) {
+  return isRelationshipQuestion(query) ||
+    (!isRelationshipQuestion(query) &&
+      isProfileFollowUp(query) &&
+      (isRelationshipQuestion(recentHistory) ||
+        isFounderQuestion(recentHistory) && RELATIONSHIP_TERMS.test(query)));
+}
+
 function isFounderQuestion(query: string) {
   const mentionsFounderName =
     /\bibrahim(?:\s+(?:alula(?:\s+makokha)?|makokha))?\b/i.test(query) &&

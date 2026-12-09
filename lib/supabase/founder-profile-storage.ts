@@ -1,9 +1,18 @@
 import {
   getRelevantFounderProfileContext,
   isFounderKnowledgeQuestion,
+  isPrivateFounderProfileQuestion,
 } from "./founder-profile-query.ts";
+import {
+  getRelevantFounderKnowledge,
+  isFounderKnowledgeQuestion as isPublicFounderKnowledgeQuestion,
+  type FounderKnowledgeRecord,
+} from "./founder-knowledge-query.ts";
 
 type JsonRecord = Record<string, unknown>;
+type FounderKnowledgeDatabaseRow = Omit<FounderKnowledgeRecord, "visibility"> & {
+  visibility: "public" | "private";
+};
 
 export type FounderProfileStorageErrorCode =
   | "configuration"
@@ -44,6 +53,17 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isFounderKnowledgeDatabaseRow(value: unknown): value is FounderKnowledgeDatabaseRow {
+  return isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.category === "string" &&
+    typeof value.title === "string" &&
+    typeof value.content === "string" &&
+    Array.isArray(value.tags) &&
+    value.tags.every((tag) => typeof tag === "string") &&
+    (value.visibility === "public" || value.visibility === "private");
+}
+
 function getServiceCredential() {
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (serviceRoleKey) {
@@ -52,7 +72,6 @@ function getServiceCredential() {
       authorization: `Bearer ${serviceRoleKey}`,
     };
   }
-
   const secretKey = process.env.SUPABASE_SECRET_KEY;
   if (secretKey) {
     return {
@@ -63,6 +82,21 @@ function getServiceCredential() {
     };
   }
   return null;
+}
+
+function getPublicCredential() {
+  const apiKey =
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!apiKey) return null;
+  return {
+    apiKey,
+    ...(!apiKey.startsWith("sb_publishable_")
+      ? { authorization: `Bearer ${apiKey}` }
+      : {}),
+  };
 }
 
 function isRetryable(error: unknown): error is FounderProfileStorageError {
@@ -171,6 +205,94 @@ async function loadFounderProfile(): Promise<JsonRecord> {
   throw new FounderProfileStorageError("upstream");
 }
 
+async function loadPublicFounderKnowledge(): Promise<FounderKnowledgeRecord[]> {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const credential = getPublicCredential();
+  if (!supabaseUrl || !credential) {
+    throw new FounderProfileStorageError("configuration");
+  }
+
+  let endpoint: URL;
+  try {
+    endpoint = new URL("/rest/v1/founder_knowledge", supabaseUrl);
+    if (endpoint.protocol !== "https:" && endpoint.hostname !== "localhost") {
+      throw new Error("Invalid Supabase protocol.");
+    }
+  } catch {
+    throw new FounderProfileStorageError("configuration");
+  }
+  endpoint.searchParams.set("visibility", "eq.public");
+  endpoint.searchParams.set("select", "id,category,title,content,tags,visibility");
+
+  for (let attempt = 0; attempt <= PROFILE_RETRY_DELAYS_MS.length; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), PROFILE_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(endpoint, {
+        headers: {
+          apikey: credential.apiKey,
+          ...(credential.authorization ? { Authorization: credential.authorization } : {}),
+          Accept: "application/json",
+        },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const databaseError = response.ok ? {} : await readDatabaseError(response);
+      if (response.status === 401 || response.status === 403) {
+        throw new FounderProfileStorageError("permission", response.status, databaseError.databaseCode, databaseError.diagnostic);
+      }
+      if (response.status === 404) {
+        throw new FounderProfileStorageError(
+          databaseError.databaseCode === "PGRST205" ? "table_missing" : "upstream",
+          response.status,
+          databaseError.databaseCode,
+          databaseError.diagnostic,
+        );
+      }
+      if (response.status === 408 || response.status === 429 || response.status >= 500) {
+        throw new FounderProfileStorageError("upstream", response.status, databaseError.databaseCode, databaseError.diagnostic);
+      }
+      if (!response.ok) {
+        throw new FounderProfileStorageError("upstream", response.status, databaseError.databaseCode, databaseError.diagnostic);
+      }
+
+      let rows: unknown;
+      try {
+        rows = await response.json();
+      } catch {
+        throw new FounderProfileStorageError("invalid_response", response.status);
+      }
+      if (!Array.isArray(rows) || !rows.every(isFounderKnowledgeDatabaseRow)) {
+        throw new FounderProfileStorageError("invalid_response", response.status);
+      }
+      return rows
+        .filter((row) => row.visibility === "public")
+        .map((row) => ({
+          id: row.id,
+          category: row.category,
+          title: row.title,
+          content: row.content,
+          tags: row.tags,
+          visibility: "public" as const,
+        }));
+    } catch (error) {
+      const storageError = error instanceof FounderProfileStorageError
+        ? error
+        : new FounderProfileStorageError(
+            controller.signal.aborted ? "timeout" : "network",
+          );
+      if (!isRetryable(storageError) || attempt >= PROFILE_RETRY_DELAYS_MS.length) {
+        throw storageError;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+    await waitBeforeRetry(PROFILE_RETRY_DELAYS_MS[attempt]);
+  }
+
+  throw new FounderProfileStorageError("upstream");
+}
+
 export async function getFounderProfileContext(query: string, recentHistory: string): Promise<string | null> {
   if (!isFounderKnowledgeQuestion(query, recentHistory)) return null;
   const profile = await loadFounderProfile();
@@ -180,3 +302,23 @@ export async function getFounderProfileContext(query: string, recentHistory: str
   }
   return context;
 }
+
+export async function getFounderKnowledgeContext(
+  query: string,
+  recentHistory: string,
+): Promise<string | null> {
+  if (!isPublicFounderKnowledgeQuestion(query, recentHistory)) return null;
+  const records = await loadPublicFounderKnowledge();
+  const relevant = getRelevantFounderKnowledge(records, query, recentHistory);
+  if (!relevant.length) {
+    throw new FounderProfileStorageError("profile_incomplete");
+  }
+  return JSON.stringify(relevant.map(({ id, category, title, content }) => ({
+    id,
+    category,
+    title,
+    content,
+  })));
+}
+
+export { isPrivateFounderProfileQuestion };

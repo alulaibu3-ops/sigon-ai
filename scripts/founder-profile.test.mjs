@@ -5,7 +5,12 @@ import {
   isFounderKnowledgeQuestion,
 } from "../lib/supabase/founder-profile-query.ts";
 import {
+  getRelevantFounderKnowledge,
+  isFounderKnowledgeQuestion as isPublicFounderKnowledgeQuestion,
+} from "../lib/supabase/founder-knowledge-query.ts";
+import {
   FounderProfileStorageError,
+  getFounderKnowledgeContext,
   getFounderProfileContext,
 } from "../lib/supabase/founder-profile-storage.ts";
 import { mergeProfile } from "./profile-merge.mjs";
@@ -74,6 +79,38 @@ async function withMockedDatabase(fetchMock, callback) {
     else process.env.SUPABASE_SECRET_KEY = originalSecretKey;
   }
 }
+
+async function withPublicMockedDatabase(fetchMock, callback) {
+  const originalFetch = globalThis.fetch;
+  const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const originalAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const originalPublishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://database.example";
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "test-anon-key";
+  delete process.env.SUPABASE_PUBLISHABLE_KEY;
+  globalThis.fetch = fetchMock;
+  try {
+    await callback();
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = originalUrl;
+    if (originalAnonKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = originalAnonKey;
+    if (originalPublishableKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
+    else process.env.SUPABASE_PUBLISHABLE_KEY = originalPublishableKey;
+  }
+}
+
+const publicKnowledgeRecords = [
+  { id: "founder-identity", category: "founder", title: "Founder", content: "Ibrahim Alula Makokha is the founder.", tags: [], visibility: "public" },
+  { id: "founder-education", category: "founder", title: "Education", content: "University of Eldoret, BIT, 2026.", tags: [], visibility: "public" },
+  { id: "founder-professional-background", category: "founder", title: "Professional", content: "Approximately two years in cyber cafes.", tags: [], visibility: "public" },
+  { id: "sigon-ai-origin", category: "history", title: "Origin", content: "Named for his nickname; created 15 October 2026.", tags: [], visibility: "public" },
+  { id: "sigon-ai-vision", category: "vision", title: "Vision", content: "Useful AI in different languages.", tags: [], visibility: "public" },
+  { id: "sigon-pay", category: "project", title: "SIGON PAY", content: "Separate payment project; operational status not confirmed.", tags: [], visibility: "public" },
+  { id: "sigon-online-services", category: "project", title: "SIGON Online Services", content: "Separate technology and digital services brand.", tags: [], visibility: "public" },
+];
 
 test("keeps ordinary questions separate from founder knowledge", () => {
   assert.equal(isFounderKnowledgeQuestion("What is photosynthesis?", ""), false);
@@ -156,6 +193,88 @@ test("retrieves founder education and projects without girlfriend details", () =
 
   const creationYear = readContext("When was SIGON AI created?");
   assert.equal(creationYear.sigonAi.creationYear, 2024);
+});
+
+test("recognizes founder knowledge prompts, follow-ups, Kiswahili, and model-provider distinction", () => {
+  const questions = [
+    "Who developed you?",
+    "Who is your founder?",
+    "Tell me about Ibrahim Alula Makokha.",
+    "What inspired SIGON AI?",
+    "When was SIGON AI created?",
+    "What other projects does your founder have?",
+    "Tell me about SIGON AI in Kiswahili.",
+    "What is SIGON AI?",
+  ];
+  for (const question of questions) {
+    assert.equal(isPublicFounderKnowledgeQuestion(question, ""), true, question);
+  }
+  assert.equal(isPublicFounderKnowledgeQuestion("Who developed your underlying AI model?", ""), false);
+  assert.equal(
+    isPublicFounderKnowledgeQuestion("Who developed your underlying AI model?", "Who created you?"),
+    false,
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "Who developed your underlying AI model?", ""),
+    [],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "What other projects does your founder have?", "")
+      .map(({ id }) => id),
+    ["sigon-pay", "sigon-online-services"],
+  );
+  assert.ok(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "Tell me about SIGON AI in Kiswahili.", "")
+      .some(({ id }) => id === "sigon-ai-vision"),
+  );
+  assert.ok(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "What is SIGON AI?", "")
+      .some(({ id }) => id === "sigon-ai-origin"),
+  );
+  assert.ok(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "When was it created?", "Who created SIGON AI?")
+      .some(({ id }) => id === "sigon-ai-origin"),
+  );
+});
+
+test("loads only public founder records using a public key and never a service credential", async () => {
+  let requestUrl;
+  let requestHeaders;
+  await withPublicMockedDatabase(async (url, init) => {
+    requestUrl = new URL(url);
+    requestHeaders = new Headers(init.headers);
+    return new Response(JSON.stringify([
+      { ...publicKnowledgeRecords[0], visibility: "public" },
+      { ...publicKnowledgeRecords[0], id: "private-record", content: "private data", visibility: "private" },
+    ]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }, async () => {
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const context = await getFounderKnowledgeContext("Who developed you?", "");
+    assert.equal(requestUrl.pathname, "/rest/v1/founder_knowledge");
+    assert.equal(requestUrl.searchParams.get("visibility"), "eq.public");
+    assert.equal(requestHeaders.get("apikey"), "test-anon-key");
+    assert.equal(requestHeaders.get("authorization"), "Bearer test-anon-key");
+    assert.deepEqual(JSON.parse(context), [{
+      id: "founder-identity",
+      category: "founder",
+      title: "Founder",
+      content: "Ibrahim Alula Makokha is the founder.",
+    }]);
+  });
+});
+
+test("public knowledge does not fall back to a service-role key", async () => {
+  await withMockedDatabase(async () => {
+    throw new Error("Public retrieval must not make a service-role request.");
+  }, async () => {
+    await assert.rejects(
+      getFounderKnowledgeContext("Who developed you?", ""),
+      (error) => error instanceof FounderProfileStorageError && error.code === "configuration",
+    );
+  });
 });
 
 test("retrieves only requested girlfriend education and relationship facts", () => {
