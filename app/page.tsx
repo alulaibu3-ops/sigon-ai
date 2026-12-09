@@ -17,7 +17,11 @@ type Message = {
   role: "user" | "assistant";
   content: string;
   sources?: WebSource[];
+  attachments?: AttachmentSummary[];
 };
+
+type AttachmentSummary = { name: string; type: string; size: number };
+type DraftAttachment = { id: string; file: File; previewUrl: string | null };
 
 type WebSource = {
   title: string;
@@ -51,6 +55,12 @@ type BrowserSpeechRecognition = {
 type SpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
 
 const STORAGE_KEY = "sigon-ai-chats";
+const MAX_ATTACHMENT_COUNT = 5;
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024;
+const SUPPORTED_ATTACHMENT_EXTENSIONS = new Set([
+  "jpg", "jpeg", "png", "webp", "pdf", "docx", "doc", "txt", "csv", "xlsx", "xls", "pptx",
+]);
 
 const suggestions = [
   {
@@ -87,6 +97,25 @@ function Icon({
       <>
         <path d="M12 5v14" />
         <path d="M5 12h14" />
+      </>
+    ),
+    image: (
+      <>
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <circle cx="8.5" cy="9" r="1.5" />
+        <path d="m21 15-5-5L5 20" />
+      </>
+    ),
+    file: (
+      <>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+        <path d="M14 2v6h6M8 13h8m-8 4h8" />
+      </>
+    ),
+    camera: (
+      <>
+        <path d="M14 4h-4L8 7H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2-3Z" />
+        <circle cx="12" cy="13" r="3" />
       </>
     ),
     menu: (
@@ -242,6 +271,69 @@ function readWebSources(value: unknown): WebSource[] {
   return Array.isArray(value) ? value.filter(isWebSource).slice(0, 5) : [];
 }
 
+function readAttachmentSummaries(value: unknown): AttachmentSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is AttachmentSummary =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      "name" in item &&
+      typeof item.name === "string" &&
+      "type" in item &&
+      typeof item.type === "string" &&
+      "size" in item &&
+      typeof item.size === "number" &&
+      Number.isFinite(item.size) &&
+      item.size >= 0)
+    .slice(0, 5);
+}
+
+function formatFileSize(size: number) {
+  return size < 1024 * 1024
+    ? `${Math.max(1, Math.round(size / 1024))} KB`
+    : `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getFileKey(file: Pick<File, "name" | "size">) {
+  return `${file.name}\0${file.size}`;
+}
+
+function getAttachmentSummaryKey(attachment: AttachmentSummary) {
+  return `${attachment.name}\0${attachment.size}`;
+}
+
+function uploadChatRequest(formData: FormData, onProgress: (progress: number) => void) {
+  return new Promise<unknown>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/chat");
+    request.timeout = 90_000;
+    request.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    });
+    request.addEventListener("load", () => {
+      let data: unknown;
+      try {
+        data = JSON.parse(request.responseText);
+      } catch {
+        reject(new Error("SIGON AI returned an unexpected response."));
+        return;
+      }
+      if (request.status < 200 || request.status >= 300) {
+        const message =
+          data && typeof data === "object" && "error" in data
+            ? String(data.error)
+            : "SIGON AI could not respond. Please try again.";
+        reject(new Error(message));
+        return;
+      }
+      resolve(data);
+    });
+    request.addEventListener("error", () => reject(new Error("The upload failed. Check your connection and try again.")));
+    request.addEventListener("timeout", () => reject(new Error("The upload took too long. Try a smaller file or retry.")));
+    request.send(formData);
+  });
+}
+
 function createId() {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 }
@@ -272,12 +364,44 @@ export default function Home() {
   const [voiceLanguage, setVoiceLanguage] = useState("en-KE");
   const [voiceStatus, setVoiceStatus] = useState("");
   const [isListening, setIsListening] = useState(false);
+  const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
+  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [storageError, setStorageError] = useState("");
   const endOfMessagesRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const documentInputRef = useRef<HTMLInputElement>(null);
+  const cameraFallbackInputRef = useRef<HTMLInputElement>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const previewUrlsRef = useRef(new Set<string>());
+  const attachmentContextRef = useRef(new Map<string, File[]>());
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const spokenResponsesRef = useRef(false);
+
+  const releasePreview = useCallback((url: string | null) => {
+    if (!url) return;
+    URL.revokeObjectURL(url);
+    previewUrlsRef.current.delete(url);
+  }, []);
+
+  const clearDraftAttachments = useCallback(() => {
+    setDraftAttachments((current) => {
+      current.forEach(({ previewUrl }) => releasePreview(previewUrl));
+      return [];
+    });
+  }, [releasePreview]);
+
+  const stopCamera = useCallback(() => {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    setCameraOpen(false);
+    setCameraError("");
+  }, []);
 
   useEffect(() => {
     try {
@@ -313,9 +437,26 @@ export default function Home() {
     () => () => {
       recognitionRef.current?.abort();
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      previewUrlsRef.current.clear();
+      attachmentContextRef.current.clear();
     },
     [],
   );
+
+  useEffect(() => {
+    const video = cameraVideoRef.current;
+    const stream = cameraStreamRef.current;
+    if (!cameraOpen || !video || !stream) return;
+    video.srcObject = stream;
+    void video.play().catch(() => {
+      setCameraError("The camera preview could not start. You can choose a photo instead.");
+    });
+    return () => {
+      video.srcObject = null;
+    };
+  }, [cameraOpen]);
 
   const activeChat = chats.find((chat) => chat.id === activeChatId) ?? null;
 
@@ -327,28 +468,159 @@ export default function Home() {
     setActiveChatId(null);
     setInput("");
     setError("");
+    setAttachmentMenuOpen(false);
+    setUploadProgress(null);
+    clearDraftAttachments();
+    stopCamera();
     setEditingChatId(null);
     setMobileNavOpen(false);
     textareaRef.current?.focus();
-  }, []);
+  }, [clearDraftAttachments, stopCamera]);
 
   const selectChat = useCallback((chatId: string) => {
     setActiveChatId(chatId);
     setError("");
+    setAttachmentMenuOpen(false);
+    clearDraftAttachments();
+    stopCamera();
     setMobileNavOpen(false);
-  }, []);
+  }, [clearDraftAttachments, stopCamera]);
+
+  function addAttachmentFiles(files: FileList | File[]) {
+    const incoming = Array.from(files);
+    if (!incoming.length) return;
+    const currentCount = draftAttachments.length;
+    if (currentCount + incoming.length > MAX_ATTACHMENT_COUNT) {
+      setError(`Attach up to ${MAX_ATTACHMENT_COUNT} files at a time.`);
+      return;
+    }
+    const totalBytes = draftAttachments.reduce((total, item) => total + item.file.size, 0) +
+      incoming.reduce((total, file) => total + file.size, 0);
+    if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+      setError("The combined attachment size must be 12 MB or less.");
+      return;
+    }
+    const invalidFile = incoming.find((file) => {
+      const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+      return !SUPPORTED_ATTACHMENT_EXTENSIONS.has(extension) || file.size > MAX_ATTACHMENT_BYTES || file.size === 0;
+    });
+    if (invalidFile) {
+      setError(`“${invalidFile.name}” is unsupported, empty, or larger than the 8 MB per-file limit.`);
+      return;
+    }
+    const nextAttachments = incoming.map((file) => {
+      const extension = file.name.split(".").pop()?.toLowerCase();
+      const isImage = ["jpg", "jpeg", "png", "webp"].includes(extension ?? "");
+      const previewUrl = isImage ? URL.createObjectURL(file) : null;
+      if (previewUrl) previewUrlsRef.current.add(previewUrl);
+      return { id: createId(), file, previewUrl };
+    });
+    setDraftAttachments((current) => [...current, ...nextAttachments]);
+    setAttachmentMenuOpen(false);
+    setError("");
+  }
+
+  function removeDraftAttachment(id: string) {
+    setDraftAttachments((current) => {
+      const removed = current.find((attachment) => attachment.id === id);
+      if (removed) releasePreview(removed.previewUrl);
+      return current.filter((attachment) => attachment.id !== id);
+    });
+  }
+
+  async function openCamera() {
+    setAttachmentMenuOpen(false);
+    setCameraError("");
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      cameraFallbackInputRef.current?.click();
+      return;
+    }
+    try {
+      cameraStreamRef.current = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      setCameraOpen(true);
+    } catch {
+      setCameraError("Camera access is unavailable. You can choose a photo instead.");
+      setCameraOpen(true);
+    }
+  }
+
+  async function captureCameraPhoto() {
+    const video = cameraVideoRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
+      setCameraError("The camera is still starting. Please try again in a moment.");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 2048 / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setCameraError("This browser could not capture the camera image. Choose a photo instead.");
+      return;
+    }
+    context.drawImage(video, 0, 0);
+    const image = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!image) {
+      setCameraError("The camera image could not be captured. Please try again.");
+      return;
+    }
+    const photo = new File([image], `sigon-photo-${Date.now()}.jpg`, { type: "image/jpeg" });
+    stopCamera();
+    addAttachmentFiles([photo]);
+  }
 
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const content = input.trim();
+    const content = input.trim() || (draftAttachments.length ? "Please review the attached file(s)." : "");
     if (!content || isLoading) return;
 
     const chatId = activeChatId ?? createId();
     const existingChat = chats.find((chat) => chat.id === chatId);
+    const previousFiles = attachmentContextRef.current.get(chatId) ?? [];
+    const fileMap = new Map<string, File>();
+    for (const file of [...previousFiles, ...draftAttachments.map(({ file }) => file)]) {
+      fileMap.set(getFileKey(file), file);
+    }
+    const filesForRequest = Array.from(fileMap.values());
+    const availableFileKeys = new Set(filesForRequest.map(getFileKey));
+    const missingFiles = (existingChat?.messages ?? [])
+      .flatMap((message) => readAttachmentSummaries(message.attachments))
+      .filter((attachment) => !availableFileKeys.has(getAttachmentSummaryKey(attachment)));
+    if (missingFiles.length) {
+      setError(`Files from earlier in this conversation are not available after a refresh. Reattach them to continue: ${missingFiles.map(({ name }) => name).join(", ")}.`);
+      return;
+    }
+    const totalAttachmentBytes = filesForRequest.reduce((total, file) => total + file.size, 0);
+    const imageFiles = filesForRequest.filter((file) =>
+      ["jpg", "jpeg", "png", "webp"].includes(file.name.split(".").pop()?.toLowerCase() ?? ""),
+    );
+    if (filesForRequest.length > MAX_ATTACHMENT_COUNT) {
+      setError(`This conversation can use up to ${MAX_ATTACHMENT_COUNT} attachments at a time. Start a new chat to analyze a different set.`);
+      return;
+    }
+    if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES || imageFiles.length > 3 ||
+        imageFiles.some((file) => file.size > 4 * 1024 * 1024) ||
+        imageFiles.reduce((total, file) => total + file.size, 0) > 8 * 1024 * 1024) {
+      setError("This conversation's attachments exceed the safe limits. Start a new chat or remove some files.");
+      return;
+    }
     const userMessage: Message = {
       id: createId(),
       role: "user",
       content,
+      ...(draftAttachments.length
+        ? {
+            attachments: draftAttachments.map(({ file }) => ({
+              name: file.name,
+              type: file.type || "application/octet-stream",
+              size: file.size,
+            })),
+          }
+        : {}),
     };
     const updatedChat: ChatSession = {
       id: chatId,
@@ -366,34 +638,45 @@ export default function Home() {
     setInput("");
     setError("");
     setIsLoading(true);
+    setUploadProgress(filesForRequest.length ? -1 : null);
+    attachmentContextRef.current.set(chatId, filesForRequest);
 
     try {
       const localMemory = await getLocalMemoryContext(content);
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: updatedChat.messages
-            .slice(-20)
-            .map(({ role, content: text }) => ({ role, content: text })),
-          personalContext: localMemory.context,
-          localMemories: {
-            memories: localMemory.memories.map(({ category, title, content }) => ({
-              category,
-              title,
-              content,
-            })),
-          },
-        }),
-      });
-      const data: unknown = await response.json();
-
-      if (!response.ok) {
-        const message =
-          data && typeof data === "object" && "error" in data
-            ? String(data.error)
-            : "SIGON AI could not respond. Please try again.";
-        throw new Error(message);
+      const payload = {
+        messages: updatedChat.messages
+          .slice(-20)
+          .map(({ role, content: text }) => ({ role, content: text })),
+        personalContext: localMemory.context,
+        localMemories: {
+          memories: localMemory.memories.map(({ category, title, content }) => ({
+            category,
+            title,
+            content,
+          })),
+        },
+      };
+      let data: unknown;
+      if (filesForRequest.length) {
+        const formData = new FormData();
+        formData.append("payload", JSON.stringify(payload));
+        filesForRequest.forEach((file) => formData.append("attachments", file, file.name));
+        setUploadProgress(0);
+        data = await uploadChatRequest(formData, setUploadProgress);
+      } else {
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        data = await response.json();
+        if (!response.ok) {
+          const message =
+            data && typeof data === "object" && "error" in data
+              ? String(data.error)
+              : "SIGON AI could not respond. Please try again.";
+          throw new Error(message);
+        }
       }
       if (
         !data ||
@@ -423,6 +706,7 @@ export default function Home() {
           )
           .sort((a, b) => b.updatedAt - a.updatedAt),
       );
+      clearDraftAttachments();
       if ("suggestedMemories" in data && Array.isArray(data.suggestedMemories)) {
         for (const suggested of data.suggestedMemories) {
           if (
@@ -461,6 +745,7 @@ export default function Home() {
       );
     } finally {
       setIsLoading(false);
+      setUploadProgress(null);
     }
   }
 
@@ -497,10 +782,14 @@ export default function Home() {
     }
 
     setChats((current) => current.filter((item) => item.id !== chat.id));
+    attachmentContextRef.current.delete(chat.id);
     if (activeChatId === chat.id) {
       setActiveChatId(null);
       setInput("");
       setError("");
+      setAttachmentMenuOpen(false);
+      clearDraftAttachments();
+      stopCamera();
     }
     if (editingChatId === chat.id) setEditingChatId(null);
   }
@@ -767,6 +1056,16 @@ export default function Home() {
                       {message.role === "assistant" ? "SIGON AI" : "You"}
                     </div>
                     <p>{message.content}</p>
+                    {message.role === "user" && readAttachmentSummaries(message.attachments).length > 0 && (
+                      <div className="message-attachments" aria-label="Attached files">
+                        {readAttachmentSummaries(message.attachments).map((attachment, index) => (
+                          <span className="message-attachment" key={`${attachment.name}-${index}`}>
+                            <Icon name="file" size={13} />
+                            <span>{attachment.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {message.role === "assistant" && readWebSources(message.sources).length > 0 && (
                       <div className="message-sources">
                         <h3>Sources</h3>
@@ -857,6 +1156,32 @@ export default function Home() {
           )}
           {storageError && <p className="storage-warning" role="status">{storageError}</p>}
           <form className="composer" onSubmit={sendMessage}>
+            {draftAttachments.length > 0 && (
+              <div className="attachment-preview-list" aria-label="Attachments to send">
+                {draftAttachments.map(({ id, file, previewUrl }) => (
+                  <div className="attachment-preview" key={id}>
+                    {previewUrl ? (
+                      <img src={previewUrl} alt={`Preview of ${file.name}`} />
+                    ) : (
+                      <span className="attachment-file-icon"><Icon name="file" size={20} /></span>
+                    )}
+                    <span className="attachment-preview-copy">
+                      <span className="attachment-preview-name">{file.name}</span>
+                      <span className="attachment-preview-size">{formatFileSize(file.size)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="attachment-remove"
+                      aria-label={`Remove ${file.name}`}
+                      disabled={isLoading}
+                      onClick={() => removeDraftAttachment(id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               value={input}
@@ -869,6 +1194,72 @@ export default function Home() {
               disabled={isLoading}
             />
             <div className="composer-tools">
+              <div className="attachment-menu-wrap">
+                <input
+                  ref={photoInputRef}
+                  className="visually-hidden"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                  multiple
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(event) => {
+                    if (event.currentTarget.files) addAttachmentFiles(event.currentTarget.files);
+                    event.currentTarget.value = "";
+                  }}
+                />
+                <input
+                  ref={documentInputRef}
+                  className="visually-hidden"
+                  type="file"
+                  accept=".pdf,.docx,.doc,.txt,.csv,.xlsx,.xls,.pptx"
+                  multiple
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(event) => {
+                    if (event.currentTarget.files) addAttachmentFiles(event.currentTarget.files);
+                    event.currentTarget.value = "";
+                  }}
+                />
+                <input
+                  ref={cameraFallbackInputRef}
+                  className="visually-hidden"
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(event) => {
+                    if (event.currentTarget.files) addAttachmentFiles(event.currentTarget.files);
+                    event.currentTarget.value = "";
+                    if (cameraOpen) stopCamera();
+                  }}
+                />
+                <button
+                  type="button"
+                  className="attachment-trigger"
+                  aria-label="Add attachments"
+                  aria-expanded={attachmentMenuOpen}
+                  disabled={isLoading}
+                  onClick={() => setAttachmentMenuOpen((open) => !open)}
+                >
+                  <Icon name="plus" size={15} />
+                  <span>Attach</span>
+                </button>
+                {attachmentMenuOpen && (
+                  <div className="attachment-menu" role="group" aria-label="Attachment options">
+                    <button type="button" disabled={isLoading} onClick={() => photoInputRef.current?.click()}>
+                      <Icon name="image" size={16} /> Add photos
+                    </button>
+                    <button type="button" disabled={isLoading} onClick={openCamera}>
+                      <Icon name="camera" size={16} /> Camera
+                    </button>
+                    <button type="button" disabled={isLoading} onClick={() => documentInputRef.current?.click()}>
+                      <Icon name="file" size={16} /> Add files
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="voice-controls">
                 <button
                   className={`voice-button${isListening ? " active" : ""}`}
@@ -913,6 +1304,18 @@ export default function Home() {
                 </p>
               )}
             </div>
+            {isLoading && uploadProgress !== null && (
+              <div className="attachment-upload-status" role="status" aria-live="polite">
+                <span>
+                  {uploadProgress < 0
+                    ? "Preparing attachments..."
+                    : uploadProgress < 100
+                    ? `Uploading attachments · ${uploadProgress}%`
+                    : "Reading attachments and preparing your answer"}
+                </span>
+                <progress value={Math.max(uploadProgress, 0)} max="100" aria-label="Attachment upload progress" />
+              </div>
+            )}
             <div className="composer-footer">
               <span className="composer-hint">Curiosity looks good on you.</span>
               <div className="composer-actions">
@@ -921,7 +1324,7 @@ export default function Home() {
                   className="send-button"
                   type="submit"
                   aria-label="Send message"
-                  disabled={!input.trim() || isLoading}
+                  disabled={(!input.trim() && draftAttachments.length === 0) || isLoading}
                 >
                   <Icon name="send" size={17} />
                 </button>
@@ -931,6 +1334,37 @@ export default function Home() {
           <p className="disclaimer">SIGON AI can make mistakes. Consider checking important information.</p>
         </div>
       </section>
+      {cameraOpen && (
+        <div className="camera-overlay">
+          <section className="camera-dialog" role="dialog" aria-modal="true" aria-labelledby="camera-title">
+            <div className="camera-dialog-header">
+              <div>
+                <h2 id="camera-title">Take a photo</h2>
+                <p>Capture a clear image to share with SIGON AI.</p>
+              </div>
+              <button type="button" className="camera-close" aria-label="Close camera" onClick={stopCamera}>
+                ×
+              </button>
+            </div>
+            {cameraError ? (
+              <div className="camera-error" role="status">{cameraError}</div>
+            ) : (
+              <video ref={cameraVideoRef} autoPlay playsInline muted aria-label="Camera preview" />
+            )}
+            <div className="camera-dialog-actions">
+              <button type="button" className="voice-button" onClick={() => cameraFallbackInputRef.current?.click()}>
+                Choose a photo instead
+              </button>
+              {!cameraError && (
+                <button type="button" className="send-button camera-capture" onClick={captureCameraPhoto}>
+                  <Icon name="camera" size={17} />
+                  <span>Capture photo</span>
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
       <MemoryManager
         open={memoryManagerOpen}
         onClose={() => setMemoryManagerOpen(false)}

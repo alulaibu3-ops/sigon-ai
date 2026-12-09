@@ -1,18 +1,27 @@
 {
   "dependencies": {
+    "@e965/xlsx": "^0.20.3",
     "next": "^16.4.6",
+    "officeparser": "8.4.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "word-extractor": "^1.0.4",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
+    "@types/yauzl": "^3.4.0",
     "typescript": "^7.0.2"
   },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test:chat-attachments": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/chat-attachments.test.mjs",
     "test:founder-profile": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/founder-profile.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }
