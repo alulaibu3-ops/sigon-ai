@@ -4,7 +4,9 @@ import {
   isPrivateFounderProfileQuestion,
 } from "./founder-profile-query.ts";
 import {
+  DIRECT_FOUNDER_IDENTITY_RESPONSE,
   getRelevantFounderKnowledge,
+  isDirectFounderIdentityQuestion,
   isFounderKnowledgeQuestion as isPublicFounderKnowledgeQuestion,
   type FounderKnowledgeRecord,
 } from "./founder-knowledge-query.ts";
@@ -321,4 +323,8 @@ export async function getFounderKnowledgeContext(
   })));
 }
 
-export { isPrivateFounderProfileQuestion };
+export {
+  DIRECT_FOUNDER_IDENTITY_RESPONSE,
+  isDirectFounderIdentityQuestion,
+  isPrivateFounderProfileQuestion,
+};

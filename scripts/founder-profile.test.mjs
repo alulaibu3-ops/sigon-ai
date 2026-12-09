@@ -5,7 +5,9 @@ import {
   isFounderKnowledgeQuestion,
 } from "../lib/supabase/founder-profile-query.ts";
 import {
+  DIRECT_FOUNDER_IDENTITY_RESPONSE,
   getRelevantFounderKnowledge,
+  isDirectFounderIdentityQuestion,
   isFounderKnowledgeQuestion as isPublicFounderKnowledgeQuestion,
 } from "../lib/supabase/founder-knowledge-query.ts";
 import {
@@ -223,18 +225,69 @@ test("recognizes founder knowledge prompts, follow-ups, Kiswahili, and model-pro
       .map(({ id }) => id),
     ["sigon-pay", "sigon-online-services"],
   );
-  assert.ok(
+  assert.deepEqual(
     getRelevantFounderKnowledge(publicKnowledgeRecords, "Tell me about SIGON AI in Kiswahili.", "")
-      .some(({ id }) => id === "sigon-ai-vision"),
+      .map(({ id }) => id),
+    ["sigon-ai-vision"],
   );
-  assert.ok(
+  assert.deepEqual(
     getRelevantFounderKnowledge(publicKnowledgeRecords, "What is SIGON AI?", "")
-      .some(({ id }) => id === "sigon-ai-origin"),
+      .map(({ id }) => id),
+    ["sigon-ai-vision"],
   );
   assert.ok(
     getRelevantFounderKnowledge(publicKnowledgeRecords, "When was it created?", "Who created SIGON AI?")
       .some(({ id }) => id === "sigon-ai-origin"),
   );
+});
+
+test("retrieves only the requested founder detail for progressive follow-ups", () => {
+  const history = "Who is the founder of SIGON AI?";
+  assert.equal(
+    DIRECT_FOUNDER_IDENTITY_RESPONSE,
+    "SIGON AI was founded and created by Ibrahim Alula Makokha, popularly known as Sigon.",
+  );
+  assert.equal(isDirectFounderIdentityQuestion(history), true);
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, history, "").map(({ id }) => id),
+    ["founder-identity"],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "Tell me about Ibrahim Alula Makokha.", "")
+      .map(({ id }) => id),
+    ["founder-identity"],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "Tell me more about him.", history)
+      .map(({ id }) => id),
+    ["founder-identity"],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "Where is he from?", history)
+      .map(({ id }) => id),
+    ["founder-identity"],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "What did he study?", history)
+      .map(({ id }) => id),
+    ["founder-education"],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "When did he create SIGON AI?", history)
+      .map(({ id }) => id),
+    ["sigon-ai-origin"],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "Why did he create it?", history)
+      .map(({ id }) => id),
+    ["sigon-ai-origin"],
+  );
+  assert.deepEqual(
+    getRelevantFounderKnowledge(publicKnowledgeRecords, "What other projects has he created?", history)
+      .map(({ id }) => id),
+    ["sigon-pay", "sigon-online-services"],
+  );
+  assert.equal(isDirectFounderIdentityQuestion("Tell me about the founder."), false);
 });
 
 test("loads only public founder records using a public key and never a service credential", async () => {
