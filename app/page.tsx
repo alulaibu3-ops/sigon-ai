@@ -350,7 +350,129 @@ function formatChatDate(timestamp: number) {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+const introParticles = [
+  { left: "7%", top: "26%" },
+  { left: "15%", top: "71%" },
+  { left: "21%", top: "42%" },
+  { left: "28%", top: "16%" },
+  { left: "34%", top: "83%" },
+  { left: "41%", top: "28%" },
+  { left: "48%", top: "12%" },
+  { left: "54%", top: "78%" },
+  { left: "61%", top: "22%" },
+  { left: "68%", top: "88%" },
+  { left: "74%", top: "36%" },
+  { left: "82%", top: "17%" },
+  { left: "89%", top: "67%" },
+  { left: "94%", top: "43%" },
+];
+
+function CinematicIntro({ onComplete }: { onComplete: () => void }) {
+  const [isLeaving, setIsLeaving] = useState(false);
+  const exitStartedRef = useRef(false);
+  const completionTimerRef = useRef<number | null>(null);
+
+  const finishIntro = useCallback((fadeDuration: number) => {
+    if (exitStartedRef.current) return;
+    exitStartedRef.current = true;
+    setIsLeaving(true);
+    completionTimerRef.current = window.setTimeout(onComplete, fadeDuration);
+  }, [onComplete]);
+
+  useEffect(() => {
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timelineTimer = window.setTimeout(
+      () => finishIntro(prefersReducedMotion ? 100 : 420),
+      prefersReducedMotion ? 650 : 3400,
+    );
+
+    return () => {
+      window.clearTimeout(timelineTimer);
+      if (completionTimerRef.current !== null) {
+        window.clearTimeout(completionTimerRef.current);
+      }
+    };
+  }, [finishIntro]);
+
+  return (
+    <div
+      className={`cinematic-intro${isLeaving ? " is-leaving" : ""}`}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cinematic-title"
+    >
+      <button
+        className="cinematic-skip"
+        type="button"
+        onClick={() => {
+          const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          finishIntro(prefersReducedMotion ? 0 : 320);
+        }}
+      >
+        Skip intro <span aria-hidden="true">→</span>
+      </button>
+
+      <div className="cinematic-backdrop" aria-hidden="true">
+        <div className="cinematic-grid" />
+        <div className="cinematic-glow cinematic-glow-blue" />
+        <div className="cinematic-glow cinematic-glow-violet" />
+        <div className="cinematic-structure cinematic-structure-far">
+          <span className="cinematic-orbit cinematic-orbit-one" />
+          <span className="cinematic-orbit cinematic-orbit-two" />
+          <span className="cinematic-orbit cinematic-orbit-three" />
+          <span className="cinematic-axis cinematic-axis-one" />
+          <span className="cinematic-axis cinematic-axis-two" />
+          <span className="cinematic-geometry cinematic-geometry-left" />
+          <span className="cinematic-geometry cinematic-geometry-right" />
+        </div>
+        <div className="cinematic-structure cinematic-structure-near">
+          <span className="cinematic-frame cinematic-frame-one" />
+          <span className="cinematic-frame cinematic-frame-two" />
+          <span className="cinematic-frame cinematic-frame-three" />
+          <span className="cinematic-core">
+            <svg viewBox="0 0 100 100" focusable="false">
+              <path d="M50 7 91 30v40L50 93 9 70V30L50 7Z" />
+              <path d="m50 7 1 43 40-20M51 50l-1 43M51 50 9 30m42 20 40 20M9 70l42-20" />
+              <path d="m50 28 20 11v22L50 72 30 61V39l20-11Z" />
+            </svg>
+          </span>
+        </div>
+        <div className="cinematic-particles">
+          {introParticles.map((particle, index) => (
+            <span
+              key={index}
+              style={{ left: particle.left, top: particle.top, animationDelay: `${index * -0.31}s` }}
+            />
+          ))}
+        </div>
+        <span className="cinematic-light-streak cinematic-light-streak-one" />
+        <span className="cinematic-light-streak cinematic-light-streak-two" />
+        <span className="cinematic-scanline" />
+      </div>
+
+      <div className="cinematic-content">
+        <p className="cinematic-pretitle">SIGON DESIGNERS <span>·</span> INTELLIGENCE ENGINE</p>
+        <h1 className="cinematic-title" id="cinematic-title">
+          SIGON <span>AI</span>
+        </h1>
+        <div className="cinematic-copy-sequence">
+          <p className="cinematic-tagline">THE FUTURE OF INTELLIGENCE</p>
+          <p className="cinematic-welcome">WELCOME TO YOUR AI ASSISTANT</p>
+          <p className="cinematic-credit">POWERED BY SIGON DESIGNERS <span>— IBRAHIM</span></p>
+          <p className="cinematic-loading">
+            <span className="cinematic-loader" aria-hidden="true"><i /><i /><i /></span>
+            INITIALIZING SIGON AI...
+          </p>
+        </div>
+        <p className="cinematic-footer">THINK BEYOND WHAT&apos;S NEXT <span>EST. FOR THE CURIOUS</span></p>
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
+  const [introVisible, setIntroVisible] = useState(true);
+  const completeIntro = useCallback(() => setIntroVisible(false), []);
   const [chats, setChats] = useState<ChatSession[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [input, setInput] = useState("");
@@ -886,7 +1008,8 @@ export default function Home() {
   const hasMessages = Boolean(activeChat?.messages.length);
 
   return (
-    <main className="app-shell">
+    <>
+    <main className="app-shell" inert={introVisible}>
       {mobileNavOpen && (
         <button
           className="sidebar-backdrop"
@@ -1372,5 +1495,7 @@ export default function Home() {
         onClose={() => setMemoryManagerOpen(false)}
       />
     </main>
+    {introVisible && <CinematicIntro onComplete={completeIntro} />}
+    </>
   );
 }

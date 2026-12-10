@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type InstallChoice = {
   outcome: "accepted" | "dismissed";
@@ -47,6 +47,20 @@ export default function PwaInstallButton() {
   const [installing, setInstalling] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [instructions, setInstructions] = useState("");
+  const [showInstalled, setShowInstalled] = useState(false);
+  const installedMessageTimerRef = useRef<number | null>(null);
+
+  function showInstalledTemporarily() {
+    if (installedMessageTimerRef.current !== null) {
+      window.clearTimeout(installedMessageTimerRef.current);
+    }
+
+    setShowInstalled(true);
+    installedMessageTimerRef.current = window.setTimeout(() => {
+      setShowInstalled(false);
+      installedMessageTimerRef.current = null;
+    }, 2500);
+  }
 
   useEffect(() => {
     const updateInstalledState = () => setInstalled(isAppInstalled());
@@ -58,8 +72,10 @@ export default function PwaInstallButton() {
     };
     const handleAppInstalled = () => {
       setInstalled(true);
+      setInstalling(false);
       setInstallPrompt(null);
       setHelpOpen(false);
+      showInstalledTemporarily();
     };
     const displayMode = window.matchMedia("(display-mode: standalone)");
 
@@ -83,6 +99,10 @@ export default function PwaInstallButton() {
       );
       window.removeEventListener("appinstalled", handleAppInstalled);
       displayMode.removeEventListener("change", updateInstalledState);
+      if (installedMessageTimerRef.current !== null) {
+        window.clearTimeout(installedMessageTimerRef.current);
+        installedMessageTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -104,6 +124,7 @@ export default function PwaInstallButton() {
       const choice = await installPrompt.userChoice;
       if (choice.outcome === "accepted") {
         setInstalled(true);
+        showInstalledTemporarily();
       }
     } catch (error) {
       console.error("SIGON AI installation prompt failed.", error);
@@ -116,7 +137,7 @@ export default function PwaInstallButton() {
 
   return (
     <div className="pwa-install-control">
-      {installed ? (
+      {showInstalled ? (
         <span className="pwa-installed" role="status">
           <svg
             aria-hidden="true"
@@ -131,7 +152,7 @@ export default function PwaInstallButton() {
           >
             <path d="m5 12 4 4L19 6" />
           </svg>
-          <span>App Installed</span>
+          <span>Installed</span>
         </span>
       ) : (
         <button
@@ -139,6 +160,7 @@ export default function PwaInstallButton() {
           className="pwa-install-button"
           onClick={handleInstallClick}
           disabled={installing}
+          aria-disabled={installed}
           aria-expanded={helpOpen}
           aria-controls="pwa-install-help"
         >
