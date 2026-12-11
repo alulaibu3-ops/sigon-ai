@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import MemoryManager from "@/app/components/MemoryManager";
+import ImageGenerator from "@/app/components/ImageGenerator";
 import PwaInstallButton from "@/app/components/PwaInstallButton";
 import { getLocalMemoryContext, upsertMemory } from "@/lib/memory/local";
 
@@ -473,6 +474,7 @@ function CinematicIntro({ onComplete }: { onComplete: () => void }) {
 export default function Home() {
   const [introVisible, setIntroVisible] = useState(true);
   const completeIntro = useCallback(() => setIntroVisible(false), []);
+  const [activeView, setActiveView] = useState<"chat" | "image">("chat");
   const [chats, setChats] = useState<ChatSession[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [input, setInput] = useState("");
@@ -588,6 +590,7 @@ export default function Home() {
   }, [activeChat?.messages, isLoading]);
 
   const startNewChat = useCallback(() => {
+    setActiveView("chat");
     setActiveChatId(null);
     setInput("");
     setError("");
@@ -601,6 +604,7 @@ export default function Home() {
   }, [clearDraftAttachments, stopCamera]);
 
   const selectChat = useCallback((chatId: string) => {
+    setActiveView("chat");
     setActiveChatId(chatId);
     setError("");
     setAttachmentMenuOpen(false);
@@ -1044,6 +1048,19 @@ export default function Home() {
           <span>New chat</span>
         </button>
 
+        <button
+          className={`image-generator-nav${activeView === "image" ? " active" : ""}`}
+          type="button"
+          onClick={() => {
+            setActiveView("image");
+            setMobileNavOpen(false);
+          }}
+        >
+          <Icon name="image" size={17} />
+          <span>Image Generator</span>
+          <span className="premium-nav-label">PREMIUM</span>
+        </button>
+
         <div className="sidebar-section-heading">
           <span>RECENT</span>
           <Icon name="history" size={14} />
@@ -1154,19 +1171,23 @@ export default function Home() {
             <div className="breadcrumb">
               <span className="breadcrumb-muted">Workspace</span>
               <span className="breadcrumb-separator">/</span>
-              <span>{activeChat?.title ?? "New conversation"}</span>
+              <span>{activeView === "image" ? "Image Generator" : activeChat?.title ?? "New conversation"}</span>
             </div>
           </div>
           <div className="topbar-right">
             <PwaInstallButton />
             <span className="model-indicator">Your AI workspace</span>
             <span className="topbar-divider" />
-            <span className="topbar-model">SIGON AI <span>·</span> Groq</span>
+            <span className="topbar-model">
+              SIGON AI <span>·</span> {activeView === "image" ? "Cloudflare" : "Groq"}
+            </span>
           </div>
         </header>
 
-        <div className={`conversation-area${hasMessages ? " has-messages" : ""}`}>
-          {hasMessages ? (
+        <div className={`conversation-area${activeView === "chat" && hasMessages ? " has-messages" : ""}`}>
+          {activeView === "image" ? (
+            <ImageGenerator />
+          ) : hasMessages ? (
             <div className="message-list" aria-live="polite">
               {activeChat?.messages.map((message) => (
                 <article
@@ -1272,6 +1293,7 @@ export default function Home() {
           )}
         </div>
 
+        {activeView === "chat" && (
         <div className="composer-wrap">
           {error && (
             <div className="error-banner" role="alert">
@@ -1458,6 +1480,7 @@ export default function Home() {
           </form>
           <p className="disclaimer">SIGON AI can make mistakes. Consider checking important information.</p>
         </div>
+        )}
       </section>
       {cameraOpen && (
         <div className="camera-overlay">

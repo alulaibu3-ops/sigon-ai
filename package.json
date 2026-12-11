@@ -19,7 +19,8 @@
     "build": "next build",
     "start": "next start",
     "test:chat-attachments": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/chat-attachments.test.mjs",
-    "test:founder-profile": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/founder-profile.test.mjs"
+    "test:founder-profile": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/founder-profile.test.mjs",
+    "test:image-generation": "node --conditions=react-server --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/image-generation.test.mjs"
   },
   "engines": {
     "node": ">=22.13.0"
