@@ -26,6 +26,11 @@ function makeRequest(prompt) {
   });
 }
 
+const PNG_BYTES = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
+]);
+const JPEG_BYTES = Uint8Array.from([0xff, 0xd8, 0xff, 1, 2, 3, 0xff, 0xd9]);
+
 test.after(() => {
   globalThis.fetch = originalFetch;
   restoreConfiguration();
@@ -46,6 +51,25 @@ test("reports missing server configuration without exposing credentials", async 
   assert.match((await response.json()).error, /not configured/i);
 });
 
+test("returns a decoded Base64 JSON image with the detected content type", async () => {
+  setConfiguration();
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({
+      success: true,
+      result: { image: Buffer.from(JPEG_BYTES).toString("base64") },
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+
+  const response = await POST(makeRequest("A violet desert"));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "image/jpeg");
+  assert.deepEqual(
+    Array.from(new Uint8Array(await response.arrayBuffer())),
+    Array.from(JPEG_BYTES),
+  );
+});
+
 test("returns Cloudflare binary PNG bytes and sends only the prompt", async () => {
   setConfiguration();
   let requestUrl = "";
@@ -54,7 +78,7 @@ test("returns Cloudflare binary PNG bytes and sends only the prompt", async () =
     requestUrl = String(url);
     requestInit = init;
     return new Response(
-      Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]),
+      PNG_BYTES,
       { status: 200, headers: { "Content-Type": "image/png" } },
     );
   };
@@ -67,8 +91,39 @@ test("returns Cloudflare binary PNG bytes and sends only the prompt", async () =
   assert.deepEqual(JSON.parse(requestInit.body), { prompt: "A blue planet" });
   assert.deepEqual(
     Array.from(new Uint8Array(await response.arrayBuffer())),
-    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3],
+    Array.from(PNG_BYTES),
   );
+});
+
+test("returns binary PNG bytes from an octet-stream response", async () => {
+  setConfiguration();
+  globalThis.fetch = async () => new Response(
+    PNG_BYTES,
+    { status: 200, headers: { "Content-Type": "application/octet-stream" } },
+  );
+
+  const response = await POST(makeRequest("A silver waterfall"));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "image/png");
+  assert.deepEqual(
+    Array.from(new Uint8Array(await response.arrayBuffer())),
+    Array.from(PNG_BYTES),
+  );
+});
+
+test("rejects invalid Base64 image data", async () => {
+  setConfiguration();
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({
+      success: true,
+      result: { image: "not-valid-base64!" },
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+
+  const response = await POST(makeRequest("A turquoise glacier"));
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /invalid image/i);
 });
 
 test("maps Cloudflare rate limits to a clear response", async () => {
@@ -80,6 +135,34 @@ test("maps Cloudflare rate limits to a clear response", async () => {
   const response = await POST(makeRequest("A red moon"));
   assert.equal(response.status, 429);
   assert.match((await response.json()).error, /rate limiting/i);
+});
+
+test("communicates a Cloudflare safety refusal without exposing secrets", async () => {
+  setConfiguration();
+  const originalConsoleError = console.error;
+  const logEntries = [];
+  console.error = (...args) => logEntries.push(args);
+  try {
+    globalThis.fetch = async () => new Response(
+      JSON.stringify({
+        success: false,
+        errors: [{
+          code: 10000,
+          message: "I'm sorry, but I can't create that image. Bearer test-token",
+        }],
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    );
+    const response = await POST(makeRequest("A restricted scene"));
+    assert.equal(response.status, 422);
+    const error = (await response.json()).error;
+    assert.match(error, /declined/i);
+    assert.match(error, /can't create that image/i);
+    assert.doesNotMatch(error, /test-token/i);
+    assert.doesNotMatch(JSON.stringify(logEntries), /test-token/i);
+  } finally {
+    console.error = originalConsoleError;
+  }
 });
 
 test("does not expose Cloudflare credential failures", async () => {

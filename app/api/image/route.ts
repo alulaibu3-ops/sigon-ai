@@ -11,6 +11,11 @@ type CloudflareErrorDetails = {
   code?: string | number;
 };
 
+type CloudflareImage = {
+  bytes: Uint8Array;
+  contentType: "image/png" | "image/jpeg";
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -18,14 +23,62 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function readCloudflareErrorDetails(value: unknown): CloudflareErrorDetails {
   if (!isRecord(value)) return {};
   const errors = value.errors;
-  if (!Array.isArray(errors) || !isRecord(errors[0])) return {};
-  const error = errors[0];
+  if (Array.isArray(errors) && isRecord(errors[0])) {
+    const error = errors[0];
+    return {
+      ...(typeof error.message === "string" ? { message: error.message } : {}),
+      ...(typeof error.code === "string" || typeof error.code === "number"
+        ? { code: error.code }
+        : {}),
+    };
+  }
   return {
-    ...(typeof error.message === "string" ? { message: error.message } : {}),
-    ...(typeof error.code === "string" || typeof error.code === "number"
-      ? { code: error.code }
+    ...(typeof value.message === "string" ? { message: value.message } : {}),
+    ...(typeof value.code === "string" || typeof value.code === "number"
+      ? { code: value.code }
       : {}),
   };
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function redactSensitiveText(value: string) {
+  const configuredSecrets = [
+    process.env.CLOUDFLARE_API_TOKEN?.trim(),
+    process.env.CLOUDFLARE_ACCOUNT_ID?.trim(),
+  ].filter((secret): secret is string => Boolean(secret));
+
+  let redacted = value;
+  for (const secret of configuredSecrets.sort((a, b) => b.length - a.length)) {
+    redacted = redacted.replace(new RegExp(escapeRegExp(secret), "gi"), "[REDACTED]");
+  }
+  return redacted
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(
+      /\b(api[_ -]?key|api[_ -]?token|token|secret|authorization|account[_ -]?id)\b\s*([:=])\s*[^\s,;]+/gi,
+      "$1$2 [REDACTED]",
+    );
+}
+
+function sanitizeProviderMessage(value: string) {
+  return redactSensitiveText(value)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+}
+
+function isSafetyRefusal(value: string) {
+  const diagnostic = value.toLowerCase();
+  const refusal =
+    /\b(?:can't|cannot|couldn't|unable|won't|will not|not allowed|prohibited|blocked|refused|policy|safety)\b/.test(
+      diagnostic,
+    );
+  const imageRequest =
+    /\b(?:create|generate|make|provide|draw)\b/.test(diagnostic) &&
+    /\b(?:image|picture|photo|visual)\b/.test(diagnostic);
+  return refusal && (imageRequest || /\b(?:policy|safety)\b/.test(diagnostic));
 }
 
 function cloudflareFailureResponse(
@@ -33,6 +86,9 @@ function cloudflareFailureResponse(
   details: CloudflareErrorDetails,
 ): Response {
   const diagnostic = details.message?.toLowerCase() ?? "";
+  const sanitizedMessage = details.message
+    ? sanitizeProviderMessage(details.message)
+    : undefined;
   const allowanceExhausted =
     status === 402 ||
     /\b(quota|allowance|billing|credits?|exhausted|limit exceeded)\b/.test(diagnostic);
@@ -40,7 +96,7 @@ function cloudflareFailureResponse(
   console.error("[image] Cloudflare image generation failed.", {
     status,
     ...(details.code !== undefined ? { code: details.code } : {}),
-    ...(details.message ? { message: details.message } : {}),
+    ...(sanitizedMessage ? { message: sanitizedMessage } : {}),
   });
 
   if (status === 401 || status === 403) {
@@ -59,6 +115,14 @@ function cloudflareFailureResponse(
     return Response.json(
       { error: "The Cloudflare free image allowance is exhausted. Add billing or try again later." },
       { status: 503 },
+    );
+  }
+  if (details.message && isSafetyRefusal(details.message)) {
+    return Response.json(
+      {
+        error: `Cloudflare declined this image request: ${sanitizedMessage || "The prompt may violate the image safety policy."}`,
+      },
+      { status: 422 },
     );
   }
   return Response.json(
@@ -101,6 +165,73 @@ function isPng(bytes: Uint8Array) {
     bytes[5] === 0x0a &&
     bytes[6] === 0x1a &&
     bytes[7] === 0x0a;
+}
+
+function isJpeg(bytes: Uint8Array) {
+  return bytes.length >= 4 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff &&
+    bytes[bytes.length - 2] === 0xff &&
+    bytes[bytes.length - 1] === 0xd9;
+}
+
+function detectImageContentType(bytes: Uint8Array): CloudflareImage["contentType"] | null {
+  if (isPng(bytes)) return "image/png";
+  if (isJpeg(bytes)) return "image/jpeg";
+  return null;
+}
+
+function decodeBase64Image(value: string): Uint8Array | null {
+  const normalized = value.replace(/\s/g, "");
+  if (
+    !normalized ||
+    normalized.length % 4 === 1 ||
+    !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)
+  ) {
+    return null;
+  }
+
+  const unpadded = normalized.replace(/=+$/, "");
+  const padded = unpadded.padEnd(Math.ceil(unpadded.length / 4) * 4, "=");
+  const bytes = Buffer.from(padded, "base64");
+  if (
+    bytes.length > MAX_IMAGE_BYTES ||
+    bytes.toString("base64").replace(/=+$/, "") !== unpadded
+  ) {
+    return null;
+  }
+  return new Uint8Array(bytes);
+}
+
+function readCloudflareJsonImage(value: unknown): CloudflareImage | null {
+  if (
+    !isRecord(value) ||
+    value.success !== true ||
+    !isRecord(value.result) ||
+    typeof value.result.image !== "string"
+  ) {
+    return null;
+  }
+
+  const bytes = decodeBase64Image(value.result.image);
+  if (!bytes) return null;
+  const contentType = detectImageContentType(bytes);
+  if (!contentType) return null;
+  return { bytes, contentType };
+}
+
+function imageResponse(image: CloudflareImage): Response {
+  const imageBuffer = new ArrayBuffer(image.bytes.byteLength);
+  new Uint8Array(imageBuffer).set(image.bytes);
+  return new Response(imageBuffer, {
+    status: 200,
+    headers: {
+      "Content-Type": image.contentType,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 
 export async function POST(request: Request) {
@@ -172,7 +303,9 @@ export async function POST(request: Request) {
       );
     }
     console.error("[image] Cloudflare network request failed.", {
-      message: error instanceof Error ? error.message : "unknown network error",
+      message: error instanceof Error
+        ? redactSensitiveText(error.message)
+        : "unknown network error",
     });
     return Response.json(
       { error: "Cloudflare could not be reached. Please try again." },
@@ -196,13 +329,35 @@ export async function POST(request: Request) {
 
   if (responseContentType === "application/json") {
     clearTimeout(timeout);
-    console.error("[image] Cloudflare returned JSON for a binary image request.");
-    return Response.json(
-      { error: "Cloudflare returned an unexpected image response." },
-      { status: 502 },
-    );
+    let payload: unknown;
+    try {
+      payload = JSON.parse(await response.text());
+    } catch {
+      console.error("[image] Cloudflare returned unreadable JSON image data.");
+      return Response.json(
+        { error: "Cloudflare returned an invalid image response." },
+        { status: 502 },
+      );
+    }
+
+    if (isRecord(payload) && payload.success === false) {
+      return cloudflareFailureResponse(response.status, readCloudflareErrorDetails(payload));
+    }
+    const image = readCloudflareJsonImage(payload);
+    if (!image) {
+      console.error("[image] Cloudflare returned invalid Base64 image data.");
+      return Response.json(
+        { error: "Cloudflare returned an invalid image." },
+        { status: 502 },
+      );
+    }
+    return imageResponse(image);
   }
-  if (responseContentType !== "image/png" && responseContentType !== "application/octet-stream") {
+  if (
+    responseContentType !== "image/png" &&
+    responseContentType !== "image/jpeg" &&
+    responseContentType !== "application/octet-stream"
+  ) {
     clearTimeout(timeout);
     console.error("[image] Cloudflare returned an unsupported content type.", {
       contentType: responseContentType || "missing",
@@ -225,8 +380,9 @@ export async function POST(request: Request) {
   } finally {
     clearTimeout(timeout);
   }
-  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES || !isPng(bytes)) {
-    console.error("[image] Cloudflare returned an invalid PNG response.", {
+  const detectedContentType = detectImageContentType(bytes);
+  if (!bytes.length || bytes.length > MAX_IMAGE_BYTES || !detectedContentType) {
+    console.error("[image] Cloudflare returned an invalid image response.", {
       bytes: bytes.length,
     });
     return Response.json(
@@ -235,14 +391,5 @@ export async function POST(request: Request) {
     );
   }
 
-  const imageBuffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(imageBuffer).set(bytes);
-  return new Response(imageBuffer, {
-    status: 200,
-    headers: {
-      "Content-Type": "image/png",
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  return imageResponse({ bytes, contentType: detectedContentType });
 }
