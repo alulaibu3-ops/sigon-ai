@@ -53,14 +53,61 @@ textarea:focus-visible {
 }
 
 .app-shell {
+  position: relative;
   display: flex;
   width: 100%;
   height: 100dvh;
   min-height: 480px;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse at 63% 46%, rgba(35, 54, 96, 0.1), transparent 44%),
-    var(--navy-950);
+  isolation: isolate;
+  background: #302116;
+}
+
+.app-shell::before {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  background-color: #302116;
+  background-image:
+    linear-gradient(180deg, rgba(8, 10, 15, .62), rgba(37, 25, 18, .38) 48%, rgba(7, 8, 12, .76)),
+    radial-gradient(ellipse at 68% 38%, rgba(255, 177, 92, .14), transparent 48%),
+    url("/desert-dunes.jpg");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+  content: "";
+  pointer-events: none;
+}
+
+.desert-particles {
+  position: fixed;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden;
+  opacity: .42;
+  pointer-events: none;
+}
+
+.desert-particles span {
+  position: absolute;
+  border-radius: 50%;
+  background: #ffd4a0;
+  box-shadow: 0 0 7px rgba(255, 192, 122, .55);
+  animation: sand-drift 12s ease-in-out infinite alternate;
+}
+
+@keyframes sand-drift {
+  0% {
+    opacity: .08;
+    transform: translate3d(-10px, 18px, 0);
+  }
+  55% {
+    opacity: .72;
+  }
+  100% {
+    opacity: .12;
+    transform: translate3d(42px, -32px, 0);
+  }
 }
 
 .sidebar {
@@ -74,7 +121,8 @@ textarea:focus-visible {
   border-right: 1px solid rgba(157, 177, 213, 0.09);
   background:
     radial-gradient(ellipse at 0 0, rgba(35, 56, 103, 0.14), transparent 55%),
-    #0b0f18;
+    rgba(8, 11, 18, .84);
+  backdrop-filter: blur(14px);
 }
 
 .sidebar-top {
@@ -501,6 +549,8 @@ textarea:focus-visible {
 }
 
 .main-panel {
+  position: relative;
+  z-index: 2;
   display: flex;
   min-width: 0;
   flex: 1;

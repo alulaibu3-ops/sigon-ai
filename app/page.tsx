@@ -87,6 +87,15 @@ const suggestions = [
   },
 ];
 
+const desertParticles = Array.from({ length: 14 }, (_, index) => ({
+  left: `${(index * 37 + 7) % 96}%`,
+  top: `${(index * 53 + 11) % 92}%`,
+  width: `${1 + (index % 3)}px`,
+  height: `${1 + (index % 3)}px`,
+  animationDelay: `-${(index * 0.83) % 7}s`,
+  animationDuration: `${9 + (index % 5)}s`,
+}));
+
 function Icon({
   name,
   size = 18,
@@ -1014,6 +1023,12 @@ export default function Home() {
   return (
     <>
     <main className="app-shell" inert={introVisible}>
+      <div className="desert-particles" aria-hidden="true">
+        {desertParticles.map((particle, index) => (
+          <span key={index} style={particle} />
+        ))}
+      </div>
+
       {mobileNavOpen && (
         <button
           className="sidebar-backdrop"
